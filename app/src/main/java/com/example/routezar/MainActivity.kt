@@ -33,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import java.text.DecimalFormat
 import kotlinx.coroutines.launch
 
@@ -58,7 +61,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Schedule best-effort background deduction jobs securely using KEEP policy
+        lifecycleScope.launch {
+            TransportPreferences(this@MainActivity).migrateLegacySkipTodayIfNeeded()
+        }
+
+        // Schedule best-effort background deduction jobs and refresh their latest spec.
         WorkScheduler.scheduleDeductions(this)
 
         enableEdgeToEdge()
@@ -147,6 +154,7 @@ fun RouteZARHomeScreen(
 
     val balance by transportPrefs.balanceFlow.collectAsState(initial = 0)
     val fareSettings by transportPrefs.fareSettingsFlow.collectAsState(initial = FareSettings())
+    val skipToday by transportPrefs.skipTodayFlow.collectAsState(initial = false)
 
     var showTopUpDialog by remember { mutableStateOf(false) }
     var showAddTripDialog by remember { mutableStateOf(false) }
@@ -250,6 +258,17 @@ fun RouteZARHomeScreen(
         // Forecasting logic
         ForecastView(forecast = forecast)
 
+        Spacer(modifier = Modifier.height(24.dp))
+
+        SkipDeductionsTodayCard(
+            skipToday = skipToday,
+            onCheckedChange = { shouldSkip ->
+                scope.launch {
+                    transportPrefs.saveSkipToday(shouldSkip)
+                }
+            }
+        )
+
         if (showTopUpDialog) {
             TopUpDialog(
                 currentBalance = balance,
@@ -274,6 +293,64 @@ fun RouteZARHomeScreen(
                         showAddTripDialog = false
                     }
                 }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SkipDeductionsTodayCard(
+    skipToday: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, RouteZarCardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "Skip Deductions Today",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = RouteZarBlack
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = if (skipToday) {
+                        "Recurring commute deductions are skipped for today only."
+                    } else {
+                        "Turn this on if you do not want RouteZAR to deduct either trip today."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.Gray
+                )
+            }
+
+            Spacer(modifier = Modifier.width(16.dp))
+
+            Switch(
+                checked = skipToday,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = RouteZarOrange,
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = Color.LightGray
+                )
             )
         }
     }

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -22,7 +23,8 @@ class TransportPreferences(private val context: Context) {
 
     companion object {
         val BALANCE_KEY = intPreferencesKey("balance")
-        val SKIP_TODAY_KEY = booleanPreferencesKey("skip_today")
+        private val LEGACY_SKIP_TODAY_KEY = booleanPreferencesKey("skip_today")
+        val SKIP_DEDUCTION_DATE_KEY = stringPreferencesKey("skip_deduction_date")
         val LAST_MORNING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_morning_date")
         val LAST_EVENING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_evening_date")
         val FARE_SETTINGS_JSON_KEY = stringPreferencesKey("fare_settings_json")
@@ -42,7 +44,7 @@ class TransportPreferences(private val context: Context) {
     }
 
     val skipTodayFlow: Flow<Boolean> = preferencesFlow.map { preferences ->
-        preferences[SKIP_TODAY_KEY] ?: false
+        effectiveSkipDeductionDate(preferences) == DeductionDayKey.today()
     }
 
     val fareSettingsFlow: Flow<FareSettings> = preferencesFlow.map { preferences ->
@@ -73,7 +75,22 @@ class TransportPreferences(private val context: Context) {
 
     suspend fun saveSkipToday(skipToday: Boolean) {
         context.dataStore.edit { preferences ->
-            preferences[SKIP_TODAY_KEY] = skipToday
+            preferences.remove(LEGACY_SKIP_TODAY_KEY)
+            if (skipToday) {
+                preferences[SKIP_DEDUCTION_DATE_KEY] = DeductionDayKey.today()
+            } else {
+                preferences.remove(SKIP_DEDUCTION_DATE_KEY)
+            }
+        }
+    }
+
+    suspend fun migrateLegacySkipTodayIfNeeded() {
+        val todayKey = DeductionDayKey.today()
+        context.dataStore.edit { preferences ->
+            if (preferences[SKIP_DEDUCTION_DATE_KEY] == null && preferences[LEGACY_SKIP_TODAY_KEY] == true) {
+                preferences[SKIP_DEDUCTION_DATE_KEY] = todayKey
+            }
+            preferences.remove(LEGACY_SKIP_TODAY_KEY)
         }
     }
 
@@ -151,8 +168,60 @@ class TransportPreferences(private val context: Context) {
         }
     }
 
+    suspend fun applyRecurringDeductionIfEligible(type: TripPeriod, date: LocalDate): Boolean {
+        val dayKey = DeductionDayKey.from(date)
+        var didDeduct = false
+
+        context.dataStore.edit { preferences ->
+            if (effectiveSkipDeductionDate(preferences, dayKey) == dayKey) {
+                if (preferences[SKIP_DEDUCTION_DATE_KEY] == null && preferences[LEGACY_SKIP_TODAY_KEY] == true) {
+                    preferences[SKIP_DEDUCTION_DATE_KEY] = dayKey
+                }
+                preferences.remove(LEGACY_SKIP_TODAY_KEY)
+                return@edit
+            }
+
+            val lastDeductionKey = lastDeductionDateKey(type)
+            if (preferences[lastDeductionKey] == dayKey) {
+                preferences.remove(LEGACY_SKIP_TODAY_KEY)
+                return@edit
+            }
+
+            val rawFareSettings = preferences[FARE_SETTINGS_JSON_KEY]
+            val normalizedFareSettings = FareSettingsJson.deserialize(rawFareSettings).normalized()
+            val normalizedFareSettingsJson = FareSettingsJson.serialize(normalizedFareSettings)
+            if (rawFareSettings != normalizedFareSettingsJson) {
+                preferences[FARE_SETTINGS_JSON_KEY] = normalizedFareSettingsJson
+            }
+
+            val deductionAmount = normalizedFareSettings.totalFor(type)
+            if (deductionAmount <= 0) {
+                preferences.remove(LEGACY_SKIP_TODAY_KEY)
+                return@edit
+            }
+
+            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            preferences[BALANCE_KEY] = currentBalance - deductionAmount
+            preferences[lastDeductionKey] = dayKey
+            preferences.remove(LEGACY_SKIP_TODAY_KEY)
+            didDeduct = true
+        }
+
+        return didDeduct
+    }
+
     private fun lastDeductionDateKey(type: TripPeriod): Preferences.Key<String> = when (type) {
         TripPeriod.MORNING -> LAST_MORNING_DEDUCTION_DATE_KEY
         TripPeriod.EVENING -> LAST_EVENING_DEDUCTION_DATE_KEY
+    }
+
+    private fun effectiveSkipDeductionDate(
+        preferences: Preferences,
+        todayKey: String = DeductionDayKey.today()
+    ): String? {
+        return preferences[SKIP_DEDUCTION_DATE_KEY]
+            ?: preferences[LEGACY_SKIP_TODAY_KEY]
+                ?.takeIf { legacySkipToday -> legacySkipToday }
+                ?.let { todayKey }
     }
 }
