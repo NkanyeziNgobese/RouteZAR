@@ -31,49 +31,54 @@ fun RecentTripsScreen(onNavigateBack: () -> Unit) {
     val manualTrips by transportPrefs.manualTripsFlow.collectAsState(initial = emptyList())
     var tripToReverse by remember { mutableStateOf<ManualTripRecord?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(RouteZarWhite)
-    ) {
-        TopAppBar(
-            title = { Text("Recent Trips", fontWeight = FontWeight.Bold, color = RouteZarBlack) },
-            navigationIcon = {
-                IconButton(onClick = onNavigateBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = RouteZarBlack
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Recent Trips", fontWeight = FontWeight.Bold, color = RouteZarBlack) },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = RouteZarBlack
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = RouteZarWhite
+                )
+            )
+        },
+        containerColor = RouteZarWhite
+    ) { paddingValues ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+        ) {
+            if (manualTrips.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No recent manual trips",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color.Gray
                     )
                 }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = RouteZarWhite
-            )
-        )
-
-        if (manualTrips.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "No recent manual trips",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = Color.Gray
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(manualTrips) { trip ->
-                    TripCard(
-                        trip = trip,
-                        onReverseClick = { tripToReverse = trip }
-                    )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(manualTrips) { trip ->
+                        TripCard(
+                            trip = trip,
+                            onReverseClick = { tripToReverse = trip }
+                        )
+                    }
                 }
             }
         }
