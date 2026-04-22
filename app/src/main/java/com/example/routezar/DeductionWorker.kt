@@ -53,9 +53,7 @@ class DeductionWorker(
         }
 
         // Deduct the configured amount for this trip and persist internally
-        val currentBalance = prefs.balanceFlow.first()
-        val newBalance = currentBalance - deductionAmount
-        prefs.saveBalance(newBalance)
+        prefs.adjustBalance(-deductionAmount)
         
         // Mark this specific deduction type as completed for today
         prefs.saveLastDeductionDate(deductionType, currentDateStr)

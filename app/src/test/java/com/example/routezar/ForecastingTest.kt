@@ -87,6 +87,7 @@ class ForecastingTest {
         assertEquals(176, forecast.projectedCommuteCost)
         assertFalse(forecast.isBalanceSufficient)
         assertEquals(26, forecast.shortfallAmount)
+        assertEquals(26, forecast.requiredTopUpAmount)
         assertCalendarDate(2026, 4, 23, forecast.runOutDate)
     }
 
@@ -115,6 +116,7 @@ class ForecastingTest {
         assertEquals(1760, forecast.projectedCommuteCost)
         assertTrue(forecast.isBalanceSufficient)
         assertEquals(0, forecast.shortfallAmount)
+        assertEquals(0, forecast.requiredTopUpAmount)
         assertNull(forecast.runOutDate)
     }
 

@@ -26,6 +26,7 @@ class TransportPreferences(private val context: Context) {
         val LAST_MORNING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_morning_date")
         val LAST_EVENING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_evening_date")
         val FARE_SETTINGS_JSON_KEY = stringPreferencesKey("fare_settings_json")
+        val MANUAL_TRIPS_JSON_KEY = stringPreferencesKey("manual_trips_json")
     }
 
     private val preferencesFlow: Flow<Preferences> = context.dataStore.data.catch { exception ->
@@ -48,10 +49,26 @@ class TransportPreferences(private val context: Context) {
         FareSettingsJson.deserialize(preferences[FARE_SETTINGS_JSON_KEY])
     }
 
+    val manualTripsFlow: Flow<List<ManualTripRecord>> = preferencesFlow.map { preferences ->
+        ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+    }
+
     suspend fun saveBalance(balance: Int) {
         context.dataStore.edit { preferences ->
             preferences[BALANCE_KEY] = balance
         }
+    }
+
+    suspend fun adjustBalance(amountDelta: Int): Int {
+        var updatedBalance = 0
+
+        context.dataStore.edit { preferences ->
+            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            updatedBalance = currentBalance + amountDelta
+            preferences[BALANCE_KEY] = updatedBalance
+        }
+
+        return updatedBalance
     }
 
     suspend fun saveSkipToday(skipToday: Boolean) {
@@ -76,6 +93,50 @@ class TransportPreferences(private val context: Context) {
         context.dataStore.edit { preferences ->
             preferences[FARE_SETTINGS_JSON_KEY] = FareSettingsJson.serialize(normalizedFareSettings)
         }
+    }
+
+    suspend fun recordManualTrip(trip: ManualTripRecord): Int {
+        val normalizedTrip = trip.normalized()
+        require(normalizedTrip.amount > 0) {
+            "Manual trip amount must be greater than zero."
+        }
+
+        var updatedBalance = 0
+
+        context.dataStore.edit { preferences ->
+            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            updatedBalance = currentBalance - normalizedTrip.amount
+            preferences[BALANCE_KEY] = updatedBalance
+
+            val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+            preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(
+                listOf(normalizedTrip) + existingTrips
+            )
+        }
+
+        return updatedBalance
+    }
+
+    suspend fun reverseManualTrip(tripId: String): Int {
+        var updatedBalance = 0
+
+        context.dataStore.edit { preferences ->
+            val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+            val tripToReverse = existingTrips.find { it.id == tripId }
+            
+            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            if (tripToReverse != null) {
+                updatedBalance = currentBalance + tripToReverse.amount
+                preferences[BALANCE_KEY] = updatedBalance
+                
+                val updatedTrips = existingTrips.filter { it.id != tripId }
+                preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(updatedTrips)
+            } else {
+                updatedBalance = currentBalance
+            }
+        }
+
+        return updatedBalance
     }
 
     fun lastDeductionDateFlow(type: TripPeriod): Flow<String> = preferencesFlow.map { preferences ->

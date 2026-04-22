@@ -22,7 +22,10 @@ data class ForecastResult(
     val isBalanceSufficient: Boolean,
     val shortfallAmount: Int,
     val runOutDate: Calendar?
-)
+) {
+    val requiredTopUpAmount: Int
+        get() = if (isBalanceSufficient) 0 else shortfallAmount
+}
 
 object PaydayForecasting {
     fun calculateForecast(
