@@ -8,11 +8,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -41,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.DecimalFormat
@@ -170,17 +171,20 @@ fun RouteZARHomeScreen() {
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 22.dp)
                 ) {
-                    androidx.compose.foundation.layout.Row(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Skip Deductions Today",
+                            modifier = Modifier.weight(1f),
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             color = RouteZarBlack
                         )
+
+                        Spacer(modifier = Modifier.width(16.dp))
 
                         Switch(
                             checked = skipToday,
@@ -214,75 +218,38 @@ fun RouteZARHomeScreen() {
 }
 
 @Composable
-fun TopUpDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit
-) {
-    var amountText by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
+fun TopUpDialog(onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
+    var text by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(text = "Top Up / Payday", fontWeight = FontWeight.Bold)
-        },
+        title = { Text("Top Up Balance") },
         text = {
             Column {
+                Text("Enter the amount you'd like to add to your balance.")
+                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { input ->
-                        amountText = input
-                        errorMessage = null // clear error when user types
-                    },
-                    label = { Text("Amount (R)") },
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Amount") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    isError = errorMessage != null,
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage!!,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(start = 16.dp, top = 4.dp)
-                    )
-                }
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 onClick = {
-                    if (amountText.isBlank()) {
-                        errorMessage = "Please enter an amount."
-                        return@TextButton
-                    }
-                    val amount = amountText.toIntOrNull()
-                    if (amount == null) {
-                        errorMessage = "Invalid numeric input."
-                    } else if (amount <= 0) {
-                        errorMessage = "Amount must be greater than 0."
-                    } else {
-                        onConfirm(amount)
-                    }
+                    val amount = text.toIntOrNull() ?: 0
+                    onConfirm(amount)
                 }
             ) {
-                Text("Confirm", color = RouteZarOrange, fontWeight = FontWeight.Bold)
+                Text("Confirm")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = RouteZarBlack)
+                Text("Cancel")
             }
-        },
-        containerColor = RouteZarWhite
+        }
     )
-}
-
-@Preview(showBackground = true, showSystemUi = true)
-@Composable
-fun RouteZARHomeScreenPreview() {
-    RouteZARTheme {
-        RouteZARHomeScreen()
-    }
 }
