@@ -147,32 +147,3 @@ fun ForecastCard(forecast: ForecastResult) {
         }
     }
 }
-
-@Composable
-fun ForecastDetailRow(
-    label: String,
-    value: String,
-    valueColor: Color = RouteZarBlack
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.weight(1f),
-            color = RouteZarBlack,
-            fontSize = 14.sp
-        )
-
-        Spacer(modifier = Modifier.width(16.dp))
-
-        Text(
-            text = value,
-            color = valueColor,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp
-        )
-    }
-}

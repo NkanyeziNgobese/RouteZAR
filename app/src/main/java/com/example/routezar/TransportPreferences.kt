@@ -22,6 +22,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 class TransportPreferences(private val context: Context) {
 
     companion object {
+        private const val DEFAULT_BALANCE = 205
         val BALANCE_KEY = intPreferencesKey("balance")
         private val LEGACY_SKIP_TODAY_KEY = booleanPreferencesKey("skip_today")
         val SKIP_DEDUCTION_DATE_KEY = stringPreferencesKey("skip_deduction_date")
@@ -40,11 +41,15 @@ class TransportPreferences(private val context: Context) {
     }
 
     val balanceFlow: Flow<Int> = preferencesFlow.map { preferences ->
-        preferences[BALANCE_KEY] ?: 1500
+        preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
     }
 
     val skipTodayFlow: Flow<Boolean> = preferencesFlow.map { preferences ->
         effectiveSkipDeductionDate(preferences) == DeductionDayKey.today()
+    }
+
+    val skipDeductionDateFlow: Flow<String?> = preferencesFlow.map { preferences ->
+        effectiveSkipDeductionDate(preferences)
     }
 
     val fareSettingsFlow: Flow<FareSettings> = preferencesFlow.map { preferences ->
@@ -65,7 +70,7 @@ class TransportPreferences(private val context: Context) {
         var updatedBalance = 0
 
         context.dataStore.edit { preferences ->
-            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
             updatedBalance = currentBalance + amountDelta
             preferences[BALANCE_KEY] = updatedBalance
         }
@@ -121,7 +126,7 @@ class TransportPreferences(private val context: Context) {
         var updatedBalance = 0
 
         context.dataStore.edit { preferences ->
-            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
             updatedBalance = currentBalance - normalizedTrip.amount
             preferences[BALANCE_KEY] = updatedBalance
 
@@ -141,7 +146,7 @@ class TransportPreferences(private val context: Context) {
             val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
             val tripToReverse = existingTrips.find { it.id == tripId }
             
-            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
             if (tripToReverse != null) {
                 updatedBalance = currentBalance + tripToReverse.amount
                 preferences[BALANCE_KEY] = updatedBalance
@@ -200,7 +205,7 @@ class TransportPreferences(private val context: Context) {
                 return@edit
             }
 
-            val currentBalance = preferences[BALANCE_KEY] ?: 1500
+            val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
             preferences[BALANCE_KEY] = currentBalance - deductionAmount
             preferences[lastDeductionKey] = dayKey
             preferences.remove(LEGACY_SKIP_TODAY_KEY)

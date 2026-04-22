@@ -1,0 +1,169 @@
+package com.example.routezar
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@Composable
+fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
+    val context = LocalContext.current
+    val transportPrefs = remember { TransportPreferences(context) }
+
+    val todayKey = DeductionDayKey.today()
+    val lastMorningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
+    val lastEveningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
+    val skipDate by transportPrefs.skipDeductionDateFlow.collectAsState(initial = null)
+    val fareSettings by transportPrefs.fareSettingsFlow.collectAsState(initial = FareSettings())
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RouteZarWhite)
+            .systemBarsPadding()
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onNavigateBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = RouteZarBlack
+                )
+            }
+            Text(
+                text = "Automation Status",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = RouteZarBlack
+            )
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        DiagnosticSection(title = "Today") {
+            DiagnosticRow(label = "Day Key", value = todayKey)
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        DiagnosticSection(title = "Deduction Status") {
+            DiagnosticRow(
+                label = "Last Morning Deduction",
+                value = lastMorningDate.ifEmpty { "Never" },
+                isHighlight = lastMorningDate == todayKey
+            )
+            DiagnosticRow(
+                label = "Last Evening Deduction",
+                value = lastEveningDate.ifEmpty { "Never" },
+                isHighlight = lastEveningDate == todayKey
+            )
+            DiagnosticRow(
+                label = "Skip Deductions Date",
+                value = skipDate ?: "None",
+                isHighlight = skipDate == todayKey
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        DiagnosticSection(title = "Fare Totals") {
+            DiagnosticRow(
+                label = "Morning Total",
+                value = formatBalance(fareSettings.totalFor(TripPeriod.MORNING))
+            )
+            DiagnosticRow(
+                label = "Evening Total",
+                value = formatBalance(fareSettings.totalFor(TripPeriod.EVENING))
+            )
+            DiagnosticRow(
+                label = "Daily Total",
+                value = formatBalance(fareSettings.totalDailyDeduction)
+            )
+        }
+    }
+}
+
+@Composable
+fun DiagnosticSection(title: String, content: @Composable () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, RouteZarCardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = RouteZarBlack
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+fun DiagnosticRow(label: String, value: String, isHighlight: Boolean = false) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = Color.Gray,
+            fontSize = 14.sp
+        )
+        Text(
+            text = value,
+            color = if (isHighlight) RouteZarOrange else RouteZarBlack,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp
+        )
+    }
+}

@@ -63,7 +63,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         lifecycleScope.launch {
-            TransportPreferences(this@MainActivity).migrateLegacySkipTodayIfNeeded()
+            val prefs = TransportPreferences(this@MainActivity)
+            prefs.migrateLegacySkipTodayIfNeeded()
+            // Temporary sync: Set current balance to R205 as requested
+            prefs.saveBalance(205)
         }
 
         // Schedule best-effort background deduction jobs and refresh their latest spec.
@@ -75,15 +78,19 @@ class MainActivity : ComponentActivity() {
             RouteZARTheme {
                 var currentScreen by remember { mutableStateOf("home") }
 
-                if (currentScreen == "home") {
-                    RouteZARHomeScreen(
+                when (currentScreen) {
+                    "home" -> RouteZARHomeScreen(
                         onNavigateToSettings = { currentScreen = "settings" },
-                        onNavigateToRecentTrips = { currentScreen = "recent_trips" }
+                        onNavigateToRecentTrips = { currentScreen = "recent_trips" },
+                        onNavigateToForecast = { currentScreen = "forecast" }
                     )
-                } else if (currentScreen == "settings") {
-                    SettingsScreen(onNavigateBack = { currentScreen = "home" })
-                } else if (currentScreen == "recent_trips") {
-                    RecentTripsScreen(onNavigateBack = { currentScreen = "home" })
+                    "settings" -> SettingsScreen(
+                        onNavigateBack = { currentScreen = "home" },
+                        onNavigateToDiagnostics = { currentScreen = "diagnostics" }
+                    )
+                    "recent_trips" -> RecentTripsScreen(onNavigateBack = { currentScreen = "home" })
+                    "forecast" -> ForecastScreen(onNavigateBack = { currentScreen = "home" })
+                    "diagnostics" -> DiagnosticsScreen(onNavigateBack = { currentScreen = "settings" })
                 }
             }
         }
@@ -96,19 +103,19 @@ class MainActivity : ComponentActivity() {
  */
 internal val RouteZarOrange = Color(0xFFFFA500)
 internal val RouteZarGreen = Color(0xFF2E7D32)
-internal val RouteZarWhite = Color(0xFFF5F5F5)
+internal val RouteZarWhite = Color(0xFFFFFFFF)
 internal val RouteZarBlack = Color(0xFF000000)
-internal val RouteZarCardBorder = Color(0xFFD9D9D9)
+internal val RouteZarCardBorder = Color(0xFFE0E0E0)
 
 @Composable
 fun RouteZARTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = lightColorScheme(
             primary = RouteZarOrange,
-            background = RouteZarWhite,
-            surface = Color.White,
             onPrimary = Color.White,
-            onBackground = RouteZarBlack,
+            secondary = RouteZarGreen,
+            onSecondary = Color.White,
+            surface = Color.White,
             onSurface = RouteZarBlack
         ),
         typography = MaterialTheme.typography
@@ -126,18 +133,12 @@ private data class TopUpAmountDraft(
     val amountInput: String = ""
 ) {
     val validationError: String?
-        get() {
-            val parsedAmount = amountInput.toIntOrNull()
-            return when {
-                amountInput.isBlank() -> "Enter an amount."
-                parsedAmount == null -> "Use a whole number."
-                parsedAmount < 0 -> "Amount cannot be negative."
-                else -> null
-            }
+        get() = when {
+            amountInput.isBlank() -> "Amount cannot be empty"
+            amountInput.toIntOrNull() == null -> "Invalid number"
+            amountInput.toInt() <= 0 -> "Must be greater than 0"
+            else -> null
         }
-
-    val amountOrNull: Int?
-        get() = amountInput.toIntOrNull()?.takeIf { amount -> amount >= 0 }
 }
 
 /**
@@ -147,7 +148,8 @@ private data class TopUpAmountDraft(
 @Composable
 fun RouteZARHomeScreen(
     onNavigateToSettings: () -> Unit,
-    onNavigateToRecentTrips: () -> Unit
+    onNavigateToRecentTrips: () -> Unit,
+    onNavigateToForecast: () -> Unit
 ) {
     val context = LocalContext.current
     val transportPrefs = remember { TransportPreferences(context) }
@@ -258,7 +260,10 @@ fun RouteZARHomeScreen(
         Spacer(modifier = Modifier.height(24.dp))
 
         // Forecasting logic
-        ForecastView(forecast = forecast)
+        ForecastSummaryView(
+            forecast = forecast,
+            onViewMore = onNavigateToForecast
+        )
 
         Spacer(modifier = Modifier.height(24.dp))
 
@@ -296,6 +301,67 @@ fun RouteZARHomeScreen(
                     }
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun ForecastSummaryView(
+    forecast: ForecastResult,
+    onViewMore: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, RouteZarCardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Payday Forecast",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = RouteZarBlack
+                )
+                
+                TextButton(onClick = onViewMore) {
+                    Text("View More", color = RouteZarOrange)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (forecast.isBalanceSufficient) {
+                Text(
+                    text = "You're all set until payday (${PaydayForecasting.formatForecastDate(forecast.observedPayday)})",
+                    color = RouteZarGreen,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            } else {
+                Text(
+                    text = "Shortfall: ${formatBalance(forecast.shortfallAmount)}",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                forecast.runOutDate?.let { date ->
+                    Text(
+                        text = "Funds will run out on ${PaydayForecasting.formatForecastDate(date)}",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
         }
     }
 }
@@ -359,100 +425,6 @@ private fun SkipDeductionsTodayCard(
 }
 
 @Composable
-private fun ForecastView(forecast: ForecastResult) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, RouteZarCardBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(16.dp)
-                .fillMaxWidth()
-        ) {
-            Text(
-                text = "Payday Forecast",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = RouteZarBlack
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            ForecastDetailRow(
-                label = "Next Payday",
-                value = PaydayForecasting.formatForecastDate(forecast.observedPayday)
-            )
-
-            ForecastDetailRow(
-                label = "Remaining Workdays",
-                value = "${forecast.remainingWorkdays}"
-            )
-
-            ForecastDetailRow(
-                label = "Projected Cost",
-                value = formatBalance(forecast.projectedCommuteCost)
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (forecast.isBalanceSufficient) {
-                Text(
-                    text = "You're all set! Your balance covers your commute until payday.",
-                    color = RouteZarGreen,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            } else {
-                Text(
-                    text = "Shortfall: ${formatBalance(forecast.shortfallAmount)}",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                forecast.runOutDate?.let { date ->
-                    Text(
-                        text = "Funds will run out on ${PaydayForecasting.formatForecastDate(date)}",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ForecastDetailRow(
-    label: String,
-    value: String,
-    valueColor: Color = RouteZarBlack
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.weight(1f),
-            color = RouteZarBlack,
-            fontSize = 14.sp
-        )
-
-        Spacer(modifier = Modifier.width(16.dp))
-
-        Text(
-            text = value,
-            color = valueColor,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp
-        )
-    }
-}
-
-@Composable
 fun TopUpDialog(
     currentBalance: Int,
     forecast: ForecastResult,
@@ -462,7 +434,7 @@ fun TopUpDialog(
     var amountInput by remember { mutableStateOf("") }
     val amountDraft = TopUpAmountDraft(amountInput = amountInput)
     val requiredTopUpAmount = forecast.requiredTopUpAmount
-    val enteredTopUpAmount = amountDraft.amountOrNull
+    val enteredTopUpAmount = amountDraft.amountInput.toIntOrNull()?.takeIf { it >= 0 }
     val projectedBalance = enteredTopUpAmount?.let { topUpAmount ->
         currentBalance + topUpAmount
     }
@@ -590,7 +562,7 @@ fun TopUpDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val topUpAmount = amountDraft.amountOrNull ?: return@Button
+                    val topUpAmount = amountInput.toIntOrNull()?.takeIf { it >= 0 } ?: return@Button
                     onConfirm(topUpAmount)
                 },
                 enabled = amountDraft.validationError == null
@@ -604,6 +576,35 @@ fun TopUpDialog(
             }
         }
     )
+}
+
+@Composable
+internal fun ForecastDetailRow(
+    label: String,
+    value: String,
+    valueColor: Color = RouteZarBlack
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            color = RouteZarBlack,
+            fontSize = 14.sp
+        )
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        Text(
+            text = value,
+            color = valueColor,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp
+        )
+    }
 }
 
 @Composable
