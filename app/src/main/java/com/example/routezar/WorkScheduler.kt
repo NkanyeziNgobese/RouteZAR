@@ -19,7 +19,7 @@ object WorkScheduler {
         val morningDelay = calculateDelayUntil(8, 0)
         val morningRequest = PeriodicWorkRequestBuilder<DeductionWorker>(24, TimeUnit.HOURS)
             .setInitialDelay(morningDelay, TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf("deduction_type" to "morning"))
+            .setInputData(workDataOf("deduction_type" to TripPeriod.MORNING.storageValue))
             .build()
 
         workManager.enqueueUniquePeriodicWork(
@@ -32,7 +32,7 @@ object WorkScheduler {
         val eveningDelay = calculateDelayUntil(18, 0)
         val eveningRequest = PeriodicWorkRequestBuilder<DeductionWorker>(24, TimeUnit.HOURS)
             .setInitialDelay(eveningDelay, TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf("deduction_type" to "evening"))
+            .setInputData(workDataOf("deduction_type" to TripPeriod.EVENING.storageValue))
             .build()
 
         workManager.enqueueUniquePeriodicWork(

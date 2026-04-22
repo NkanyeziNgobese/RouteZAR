@@ -5,10 +5,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.io.IOException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 // extension property to create and hold the DataStore instance
@@ -21,14 +25,27 @@ class TransportPreferences(private val context: Context) {
         val SKIP_TODAY_KEY = booleanPreferencesKey("skip_today")
         val LAST_MORNING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_morning_date")
         val LAST_EVENING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_evening_date")
+        val FARE_SETTINGS_JSON_KEY = stringPreferencesKey("fare_settings_json")
     }
 
-    val balanceFlow: Flow<Int> = context.dataStore.data.map { preferences ->
+    private val preferencesFlow: Flow<Preferences> = context.dataStore.data.catch { exception ->
+        if (exception is IOException) {
+            emit(emptyPreferences())
+        } else {
+            throw exception
+        }
+    }
+
+    val balanceFlow: Flow<Int> = preferencesFlow.map { preferences ->
         preferences[BALANCE_KEY] ?: 1500
     }
 
-    val skipTodayFlow: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val skipTodayFlow: Flow<Boolean> = preferencesFlow.map { preferences ->
         preferences[SKIP_TODAY_KEY] ?: false
+    }
+
+    val fareSettingsFlow: Flow<FareSettings> = preferencesFlow.map { preferences ->
+        FareSettingsJson.deserialize(preferences[FARE_SETTINGS_JSON_KEY])
     }
 
     suspend fun saveBalance(balance: Int) {
@@ -43,15 +60,38 @@ class TransportPreferences(private val context: Context) {
         }
     }
 
-    fun lastDeductionDateFlow(type: String): Flow<String> = context.dataStore.data.map { preferences ->
-        val key = if (type == "morning") LAST_MORNING_DEDUCTION_DATE_KEY else LAST_EVENING_DEDUCTION_DATE_KEY
+    suspend fun getFareSettings(): FareSettings {
+        val rawFareSettings = preferencesFlow.first()[FARE_SETTINGS_JSON_KEY]
+        val fareSettings = FareSettingsJson.deserialize(rawFareSettings)
+
+        if (rawFareSettings != FareSettingsJson.serialize(fareSettings)) {
+            saveFareSettings(fareSettings)
+        }
+
+        return fareSettings
+    }
+
+    suspend fun saveFareSettings(fareSettings: FareSettings) {
+        val normalizedFareSettings = fareSettings.normalized()
+        context.dataStore.edit { preferences ->
+            preferences[FARE_SETTINGS_JSON_KEY] = FareSettingsJson.serialize(normalizedFareSettings)
+        }
+    }
+
+    fun lastDeductionDateFlow(type: TripPeriod): Flow<String> = preferencesFlow.map { preferences ->
+        val key = lastDeductionDateKey(type)
         preferences[key] ?: ""
     }
 
-    suspend fun saveLastDeductionDate(type: String, dateStr: String) {
+    suspend fun saveLastDeductionDate(type: TripPeriod, dateStr: String) {
         context.dataStore.edit { preferences ->
-            val key = if (type == "morning") LAST_MORNING_DEDUCTION_DATE_KEY else LAST_EVENING_DEDUCTION_DATE_KEY
+            val key = lastDeductionDateKey(type)
             preferences[key] = dateStr
         }
+    }
+
+    private fun lastDeductionDateKey(type: TripPeriod): Preferences.Key<String> = when (type) {
+        TripPeriod.MORNING -> LAST_MORNING_DEDUCTION_DATE_KEY
+        TripPeriod.EVENING -> LAST_EVENING_DEDUCTION_DATE_KEY
     }
 }

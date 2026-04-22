@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,7 +60,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             RouteZARTheme {
-                RouteZARHomeScreen()
+                var currentScreen by remember { mutableStateOf("home") }
+                
+                if (currentScreen == "home") {
+                    RouteZARHomeScreen(onNavigateToSettings = { currentScreen = "settings" })
+                } else if (currentScreen == "settings") {
+                    SettingsScreen(onNavigateBack = { currentScreen = "home" })
+                }
             }
         }
     }
@@ -68,10 +76,10 @@ class MainActivity : ComponentActivity() {
  * App color palette for the current RouteZAR design direction.
  * We keep the theme minimal and high-contrast for visibility.
  */
-private val RouteZarOrange = Color(0xFFFFA500)
-private val RouteZarWhite = Color(0xFFF5F5F5)
-private val RouteZarBlack = Color(0xFF000000)
-private val RouteZarCardBorder = Color(0xFFD9D9D9)
+internal val RouteZarOrange = Color(0xFFFFA500)
+internal val RouteZarWhite = Color(0xFFF5F5F5)
+internal val RouteZarBlack = Color(0xFF000000)
+internal val RouteZarCardBorder = Color(0xFFD9D9D9)
 
 @Composable
 fun RouteZARTheme(content: @Composable () -> Unit) {
@@ -104,7 +112,7 @@ fun formatBalance(amount: Int): String {
  * In later steps we will connect this to WorkManager.
  */
 @Composable
-fun RouteZARHomeScreen() {
+fun RouteZARHomeScreen(onNavigateToSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = remember(context) { TransportPreferences(context) }
     val coroutineScope = rememberCoroutineScope()
@@ -212,6 +220,17 @@ fun RouteZARHomeScreen() {
                     coroutineScope.launch { prefs.saveBalance(newAmount) }
                     showTopUpDialog = false
                 }
+            )
+        }
+
+        androidx.compose.material3.IconButton(
+            onClick = onNavigateToSettings,
+            modifier = Modifier.align(Alignment.TopEnd)
+        ) {
+            androidx.compose.material3.Icon(
+                imageVector = Icons.Default.Settings,
+                contentDescription = "Settings",
+                tint = RouteZarBlack
             )
         }
     }

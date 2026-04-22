@@ -14,11 +14,16 @@ class DeductionWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        val deductionType = inputData.getString("deduction_type") ?: return Result.success()
+        val deductionType = inputData.getString("deduction_type")
+            ?.let(TripPeriod::fromStorageValue)
+            ?: return Result.success()
 
         val prefs = TransportPreferences(applicationContext)
         val skipToday = prefs.skipTodayFlow.first()
         val lastDeductionDate = prefs.lastDeductionDateFlow(deductionType).first()
+        val deductionAmount = prefs.getFareSettings()
+            .normalized()
+            .totalFor(deductionType)
         
         // Get current date string
         val calendar = Calendar.getInstance()
@@ -43,9 +48,13 @@ class DeductionWorker(
             return Result.success()
         }
 
-        // Deduct R44 and persist internally
+        if (deductionAmount <= 0) {
+            return Result.success()
+        }
+
+        // Deduct the configured amount for this trip and persist internally
         val currentBalance = prefs.balanceFlow.first()
-        val newBalance = currentBalance - 44
+        val newBalance = currentBalance - deductionAmount
         prefs.saveBalance(newBalance)
         
         // Mark this specific deduction type as completed for today
