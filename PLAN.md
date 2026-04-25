@@ -7,9 +7,9 @@
   - [x] Remove the **Skip Deductions Today** box from the Home page.
   - [x] Keep the **Skip Deductions Today** control in **Settings**.
   - [x] At the top where RouteZAR is written, make the ZAR part of RouteZAR orange (#FFA500)
-- [ ] **App Logo cleanup**
-  - [ ] Remove white padding from the app logo.
-  - [ ] Ensure the logo fits well in the adaptive icon.
+- [x] **App Logo cleanup**
+  - [x] Remove white padding from the app logo.
+  - [x] Ensure the logo fits well in the adaptive icon.
 
 ## Calendar / workday visibility
 - [x] **Calendar button + calendar view**
