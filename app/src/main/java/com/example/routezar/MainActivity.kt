@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -34,8 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
@@ -50,13 +49,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import java.text.DecimalFormat
 import kotlinx.coroutines.launch
+
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,9 +67,11 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             val prefs = TransportPreferences(this@MainActivity)
+            // INVARIANT: startup code must never write to balance.
+            // Any unconditional balance write here will silently reset the user's real balance.
+            // Use TransportPreferences.forceSetBalance only in tests or one-time migrations,
+            // and always guard it behind an explicit condition, never at startup unconditionally.
             prefs.migrateLegacySkipTodayIfNeeded()
-            // Temporary sync: Set current balance to R205 as requested
-            prefs.saveBalance(205)
         }
 
         // Schedule best-effort background deduction jobs and refresh their latest spec.
@@ -82,7 +87,8 @@ class MainActivity : ComponentActivity() {
                     "home" -> RouteZARHomeScreen(
                         onNavigateToSettings = { currentScreen = "settings" },
                         onNavigateToRecentTrips = { currentScreen = "recent_trips" },
-                        onNavigateToForecast = { currentScreen = "forecast" }
+                        onNavigateToForecast = { currentScreen = "forecast" },
+                        onNavigateToCalendar = { currentScreen = "calendar" }
                     )
                     "settings" -> SettingsScreen(
                         onNavigateBack = { currentScreen = "home" },
@@ -91,6 +97,7 @@ class MainActivity : ComponentActivity() {
                     "recent_trips" -> RecentTripsScreen(onNavigateBack = { currentScreen = "home" })
                     "forecast" -> ForecastScreen(onNavigateBack = { currentScreen = "home" })
                     "diagnostics" -> DiagnosticsScreen(onNavigateBack = { currentScreen = "settings" })
+                    "calendar" -> CalendarScreen(onNavigateBack = { currentScreen = "home" })
                 }
             }
         }
@@ -149,7 +156,8 @@ private data class TopUpAmountDraft(
 fun RouteZARHomeScreen(
     onNavigateToSettings: () -> Unit,
     onNavigateToRecentTrips: () -> Unit,
-    onNavigateToForecast: () -> Unit
+    onNavigateToForecast: () -> Unit,
+    onNavigateToCalendar: () -> Unit
 ) {
     val context = LocalContext.current
     val transportPrefs = remember { TransportPreferences(context) }
@@ -157,7 +165,6 @@ fun RouteZARHomeScreen(
 
     val balance by transportPrefs.balanceFlow.collectAsState(initial = 0)
     val fareSettings by transportPrefs.fareSettingsFlow.collectAsState(initial = FareSettings())
-    val skipToday by transportPrefs.skipTodayFlow.collectAsState(initial = false)
 
     var showTopUpDialog by remember { mutableStateOf(false) }
     var showAddTripDialog by remember { mutableStateOf(false) }
@@ -183,18 +190,32 @@ fun RouteZARHomeScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "RouteZAR",
+                text = buildAnnotatedString {
+                    append("Route")
+                    withStyle(style = SpanStyle(color = RouteZarOrange)) {
+                        append("ZAR")
+                    }
+                },
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = RouteZarBlack
             )
 
-            IconButton(onClick = onNavigateToSettings) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Settings",
-                    tint = RouteZarBlack
-                )
+            Row {
+                IconButton(onClick = onNavigateToCalendar) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(id = R.drawable.calendar),
+                        contentDescription = "Calendar",
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                IconButton(onClick = onNavigateToSettings) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = RouteZarBlack
+                    )
+                }
             }
         }
 
@@ -266,15 +287,6 @@ fun RouteZARHomeScreen(
         )
 
         Spacer(modifier = Modifier.height(24.dp))
-
-        SkipDeductionsTodayCard(
-            skipToday = skipToday,
-            onCheckedChange = { shouldSkip ->
-                scope.launch {
-                    transportPrefs.saveSkipToday(shouldSkip)
-                }
-            }
-        )
 
         if (showTopUpDialog) {
             TopUpDialog(
@@ -362,64 +374,6 @@ private fun ForecastSummaryView(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SkipDeductionsTodayCard(
-    skipToday: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        border = BorderStroke(1.dp, RouteZarCardBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = "Skip Deductions Today",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = RouteZarBlack
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Text(
-                    text = if (skipToday) {
-                        "Recurring commute deductions are skipped for today only."
-                    } else {
-                        "Turn this on if you do not want RouteZAR to deduct either trip today."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray
-                )
-            }
-
-            Spacer(modifier = Modifier.width(16.dp))
-
-            Switch(
-                checked = skipToday,
-                onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = RouteZarOrange,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color.LightGray
-                )
-            )
         }
     }
 }

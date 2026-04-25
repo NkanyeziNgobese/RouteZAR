@@ -16,18 +16,40 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-// extension property to create and hold the DataStore instance
+// Singleton DataStore instance for the app. One instance per process — do not rename the store.
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "transport_prefs")
 
+/**
+ * Single source of truth for all persistent transport state.
+ *
+ * ## Approved balance mutation paths
+ * All changes to the stored balance must go through exactly one of these:
+ *   - [adjustBalance]                        — relative delta (top-up, positive or negative)
+ *   - [recordManualTrip]                     — subtracts trip amount, appends trip log entry
+ *   - [reverseManualTrip]                    — refunds a previously logged trip
+ *   - [applyRecurringDeductionIfEligible]    — idempotent scheduled deduction
+ *   - [revertRecurringDeductionsForToday]    - refunds selected scheduled deductions
+ *   - [forceSetBalance]                      — ABSOLUTE OVERWRITE — tests and migrations only
+ *
+ * ## Invariants
+ *   1. The DataStore value is the authoritative balance. Nothing else is canonical.
+ *   2. Defaults apply ONLY when the DataStore key is absent (first-ever install).
+ *   3. App startup MUST NOT write balance. No silent reseeding on launch.
+ *   4. Every mutation is atomic inside a single [DataStore.edit] call.
+ */
 class TransportPreferences(private val context: Context) {
 
     companion object {
-        private const val DEFAULT_BALANCE = 205
+        private const val DEFAULT_BALANCE = 0
         val BALANCE_KEY = intPreferencesKey("balance")
         private val LEGACY_SKIP_TODAY_KEY = booleanPreferencesKey("skip_today")
         val SKIP_DEDUCTION_DATE_KEY = stringPreferencesKey("skip_deduction_date")
         val LAST_MORNING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_morning_date")
         val LAST_EVENING_DEDUCTION_DATE_KEY = stringPreferencesKey("last_evening_date")
+        val LAST_MORNING_DEDUCTION_AMOUNT_KEY = intPreferencesKey("last_morning_amount")
+        val LAST_EVENING_DEDUCTION_AMOUNT_KEY = intPreferencesKey("last_evening_amount")
+        val REVERTED_MORNING_DEDUCTION_DATE_KEY = stringPreferencesKey("reverted_morning_date")
+        val REVERTED_EVENING_DEDUCTION_DATE_KEY = stringPreferencesKey("reverted_evening_date")
         val FARE_SETTINGS_JSON_KEY = stringPreferencesKey("fare_settings_json")
         val MANUAL_TRIPS_JSON_KEY = stringPreferencesKey("manual_trips_json")
     }
@@ -60,9 +82,27 @@ class TransportPreferences(private val context: Context) {
         ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
     }
 
-    suspend fun saveBalance(balance: Int) {
+    /**
+     * Absolute balance overwrite. Replaces whatever is stored with [balance] unconditionally.
+     *
+     * **Use only in tests or one-time data migrations.** For normal balance changes use
+     * [adjustBalance], [recordManualTrip], or [applyRecurringDeductionIfEligible].
+     *
+     * Calling this unconditionally at startup was the root cause of the balance-reset bug
+     * (hardcoded value silently overwrote the user's real balance). Never do that.
+     */
+    internal suspend fun forceSetBalance(balance: Int) {
         context.dataStore.edit { preferences ->
             preferences[BALANCE_KEY] = balance
+        }
+    }
+
+    /**
+     * Wipes all DataStore state. For instrumented tests only — never call in production code.
+     */
+    internal suspend fun clearAllStateForTesting() {
+        context.dataStore.edit { preferences ->
+            preferences.clear()
         }
     }
 
@@ -89,13 +129,24 @@ class TransportPreferences(private val context: Context) {
         }
     }
 
+    /**
+     * Migrates legacy boolean skip state to dated skip state and cleans up expired skip dates.
+     * This ensures the "Skip Deductions Today" feature automatically resets when the day passes.
+     */
     suspend fun migrateLegacySkipTodayIfNeeded() {
         val todayKey = DeductionDayKey.today()
         context.dataStore.edit { preferences ->
+            // 1. Migrate legacy boolean to current dated key if needed
             if (preferences[SKIP_DEDUCTION_DATE_KEY] == null && preferences[LEGACY_SKIP_TODAY_KEY] == true) {
                 preferences[SKIP_DEDUCTION_DATE_KEY] = todayKey
             }
             preferences.remove(LEGACY_SKIP_TODAY_KEY)
+
+            // 2. Auto-reset: If the stored skip date is NOT today, it has expired.
+            val storedSkipDate = preferences[SKIP_DEDUCTION_DATE_KEY]
+            if (storedSkipDate != null && storedSkipDate != todayKey) {
+                preferences.remove(SKIP_DEDUCTION_DATE_KEY)
+            }
         }
     }
 
@@ -166,6 +217,16 @@ class TransportPreferences(private val context: Context) {
         preferences[key] ?: ""
     }
 
+    fun lastDeductionAmountFlow(type: TripPeriod): Flow<Int> = preferencesFlow.map { preferences ->
+        val key = lastDeductionAmountKey(type)
+        preferences[key] ?: 0
+    }
+
+    fun revertedDeductionDateFlow(type: TripPeriod): Flow<String> = preferencesFlow.map { preferences ->
+        val key = revertedDeductionDateKey(type)
+        preferences[key] ?: ""
+    }
+
     suspend fun saveLastDeductionDate(type: TripPeriod, dateStr: String) {
         context.dataStore.edit { preferences ->
             val key = lastDeductionDateKey(type)
@@ -173,12 +234,85 @@ class TransportPreferences(private val context: Context) {
         }
     }
 
+    suspend fun revertRecurringDeductionsForToday(periods: Collection<TripPeriod>): DeductionRevertResult {
+        val requestedPeriods = periods.distinct()
+        require(requestedPeriods.isNotEmpty()) {
+            "At least one deduction period is required."
+        }
+
+        val dayKey = DeductionDayKey.today()
+        var result = DeductionRevertResult(
+            requestedPeriods = requestedPeriods,
+            refundedDeductions = emptyList(),
+            blockedPeriods = emptyList(),
+            updatedBalance = DEFAULT_BALANCE
+        )
+
+        context.dataStore.edit { preferences ->
+            val rawFareSettings = preferences[FARE_SETTINGS_JSON_KEY]
+            val normalizedFareSettings = FareSettingsJson.deserialize(rawFareSettings).normalized()
+            val normalizedFareSettingsJson = FareSettingsJson.serialize(normalizedFareSettings)
+            if (rawFareSettings != normalizedFareSettingsJson) {
+                preferences[FARE_SETTINGS_JSON_KEY] = normalizedFareSettingsJson
+            }
+
+            val refundedDeductions = mutableListOf<RevertedRecurringDeduction>()
+            val blockedPeriods = mutableListOf<TripPeriod>()
+            var refundAmount = 0
+
+            requestedPeriods.forEach { period ->
+                val lastDateKey = lastDeductionDateKey(period)
+                val lastAmountKey = lastDeductionAmountKey(period)
+                val revertedDateKey = revertedDeductionDateKey(period)
+                val wasDeductedToday = preferences[lastDateKey] == dayKey
+
+                if (wasDeductedToday) {
+                    val recordedAmount = preferences[lastAmountKey]
+                    val amountToRefund = recordedAmount
+                        ?.takeIf { amount -> amount > 0 }
+                        ?: normalizedFareSettings.totalFor(period)
+
+                    if (amountToRefund > 0) {
+                        refundAmount += amountToRefund
+                        refundedDeductions += RevertedRecurringDeduction(
+                            period = period,
+                            amount = amountToRefund
+                        )
+                    }
+
+                    preferences.remove(lastDateKey)
+                    preferences.remove(lastAmountKey)
+                }
+
+                preferences[revertedDateKey] = dayKey
+                blockedPeriods += period
+            }
+
+            val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
+            val updatedBalance = currentBalance + refundAmount
+            preferences[BALANCE_KEY] = updatedBalance
+
+            result = DeductionRevertResult(
+                requestedPeriods = requestedPeriods,
+                refundedDeductions = refundedDeductions,
+                blockedPeriods = blockedPeriods,
+                updatedBalance = updatedBalance
+            )
+        }
+
+        return result
+    }
+
     suspend fun applyRecurringDeductionIfEligible(type: TripPeriod, date: LocalDate): Boolean {
         val dayKey = DeductionDayKey.from(date)
         var didDeduct = false
 
+        // Each exit path removes LEGACY_SKIP_TODAY_KEY. migrateLegacySkipTodayIfNeeded() handles
+        // this at app open, but WorkManager can fire this worker without the app having been opened
+        // (e.g. after a device reboot), so the cleanup is repeated here as a defensive measure.
         context.dataStore.edit { preferences ->
             if (effectiveSkipDeductionDate(preferences, dayKey) == dayKey) {
+                // Persist legacy boolean skip as a dated key if migration hasn't run yet.
                 if (preferences[SKIP_DEDUCTION_DATE_KEY] == null && preferences[LEGACY_SKIP_TODAY_KEY] == true) {
                     preferences[SKIP_DEDUCTION_DATE_KEY] = dayKey
                 }
@@ -187,7 +321,14 @@ class TransportPreferences(private val context: Context) {
             }
 
             val lastDeductionKey = lastDeductionDateKey(type)
+            val revertedDeductionKey = revertedDeductionDateKey(type)
+            if (preferences[revertedDeductionKey] == dayKey) {
+                preferences.remove(LEGACY_SKIP_TODAY_KEY)
+                return@edit
+            }
+
             if (preferences[lastDeductionKey] == dayKey) {
+                // Already deducted this period today — idempotent guard.
                 preferences.remove(LEGACY_SKIP_TODAY_KEY)
                 return@edit
             }
@@ -208,6 +349,8 @@ class TransportPreferences(private val context: Context) {
             val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
             preferences[BALANCE_KEY] = currentBalance - deductionAmount
             preferences[lastDeductionKey] = dayKey
+            preferences[lastDeductionAmountKey(type)] = deductionAmount
+            preferences.remove(revertedDeductionKey)
             preferences.remove(LEGACY_SKIP_TODAY_KEY)
             didDeduct = true
         }
@@ -220,6 +363,16 @@ class TransportPreferences(private val context: Context) {
         TripPeriod.EVENING -> LAST_EVENING_DEDUCTION_DATE_KEY
     }
 
+    private fun lastDeductionAmountKey(type: TripPeriod): Preferences.Key<Int> = when (type) {
+        TripPeriod.MORNING -> LAST_MORNING_DEDUCTION_AMOUNT_KEY
+        TripPeriod.EVENING -> LAST_EVENING_DEDUCTION_AMOUNT_KEY
+    }
+
+    private fun revertedDeductionDateKey(type: TripPeriod): Preferences.Key<String> = when (type) {
+        TripPeriod.MORNING -> REVERTED_MORNING_DEDUCTION_DATE_KEY
+        TripPeriod.EVENING -> REVERTED_EVENING_DEDUCTION_DATE_KEY
+    }
+
     private fun effectiveSkipDeductionDate(
         preferences: Preferences,
         todayKey: String = DeductionDayKey.today()
@@ -229,4 +382,19 @@ class TransportPreferences(private val context: Context) {
                 ?.takeIf { legacySkipToday -> legacySkipToday }
                 ?.let { todayKey }
     }
+}
+
+data class RevertedRecurringDeduction(
+    val period: TripPeriod,
+    val amount: Int
+)
+
+data class DeductionRevertResult(
+    val requestedPeriods: List<TripPeriod>,
+    val refundedDeductions: List<RevertedRecurringDeduction>,
+    val blockedPeriods: List<TripPeriod>,
+    val updatedBalance: Int
+) {
+    val refundAmount: Int
+        get() = refundedDeductions.sumOf { deduction -> deduction.amount }
 }

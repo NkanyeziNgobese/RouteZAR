@@ -3,14 +3,16 @@ package com.example.routezar
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.time.LocalDate
+import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class TransportPreferencesTest {
@@ -19,30 +21,69 @@ class TransportPreferencesTest {
     private lateinit var transportPrefs: TransportPreferences
 
     @Before
-    fun setup() {
+    fun setup() = runBlocking {
         context = ApplicationProvider.getApplicationContext()
         transportPrefs = TransportPreferences(context)
-        
-        // Reset state for tests
-        runBlocking {
-            // Need to clear DataStore or at least reset values. 
-            // For simplicity, let's just reverse all existing trips and reset balance.
-            val currentTrips = transportPrefs.manualTripsFlow.first()
-            currentTrips.forEach { trip ->
-                transportPrefs.reverseManualTrip(trip.id)
-            }
-            transportPrefs.saveBalance(1500)
-        }
+        // Full wipe gives each test a deterministic clean slate without fragile manual cleanup.
+        transportPrefs.clearAllStateForTesting()
+    }
+
+    // ── Balance defaults ──────────────────────────────────────────────────────
+
+    @Test
+    fun balance_defaultsToZeroWhenNothingStored() = runBlocking {
+        // Regression: default must be 0, not any hardcoded seed value.
+        val balance = transportPrefs.balanceFlow.first()
+        assertEquals(0, balance)
+    }
+
+    // ── Startup safety ────────────────────────────────────────────────────────
+
+    @Test
+    fun migrateLegacySkipToday_doesNotAffectBalance() = runBlocking {
+        // Regression guard: startup migration must never touch balance.
+        transportPrefs.forceSetBalance(750)
+        transportPrefs.migrateLegacySkipTodayIfNeeded()
+        assertEquals(750, transportPrefs.balanceFlow.first())
+    }
+
+    // ── adjustBalance (top-up path) ───────────────────────────────────────────
+
+    @Test
+    fun adjustBalance_addsPositiveDeltaToCurrentBalance() = runBlocking {
+        transportPrefs.forceSetBalance(300)
+        val result = transportPrefs.adjustBalance(200)
+        assertEquals(500, result)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun adjustBalance_subtractsNegativeDeltaFromCurrentBalance() = runBlocking {
+        transportPrefs.forceSetBalance(300)
+        val result = transportPrefs.adjustBalance(-100)
+        assertEquals(200, result)
+        assertEquals(200, transportPrefs.balanceFlow.first())
+    }
+
+    // ── Manual trip path ─────────────────────────────────────────────────────
+
+    @Test
+    fun recordManualTrip_subtractsAmountFromBalance() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val trip = ManualTripRecord(
+            id = "t1",
+            type = ManualTripType.TAXI,
+            amount = 44,
+            timestampMillis = 1000L
+        )
+        val result = transportPrefs.recordManualTrip(trip)
+        assertEquals(456, result)
+        assertEquals(456, transportPrefs.balanceFlow.first())
     }
 
     @Test
     fun reverseManualTrip_restoresBalanceAndRemovesTrip() = runBlocking {
-        // Initial state
-        val initialBalance = transportPrefs.balanceFlow.first()
-        val initialTrips = transportPrefs.manualTripsFlow.first()
-        assertTrue(initialTrips.isEmpty())
-        
-        // 1. Record a trip
+        transportPrefs.forceSetBalance(500)
         val tripId = UUID.randomUUID().toString()
         val trip = ManualTripRecord(
             id = tripId,
@@ -51,20 +92,173 @@ class TransportPreferencesTest {
             note = "Test trip",
             timestampMillis = System.currentTimeMillis()
         )
+
         val balanceAfterTrip = transportPrefs.recordManualTrip(trip)
-        
-        assertEquals(initialBalance - 150, balanceAfterTrip)
-        val tripsAfterAdd = transportPrefs.manualTripsFlow.first()
-        assertEquals(1, tripsAfterAdd.size)
-        assertEquals(tripId, tripsAfterAdd[0].id)
-        
-        // 2. Reverse the trip
+        assertEquals(350, balanceAfterTrip)
+        assertEquals(1, transportPrefs.manualTripsFlow.first().size)
+
         val balanceAfterReverse = transportPrefs.reverseManualTrip(tripId)
-        
-        // 3. Verify balance restored and trip removed
-        assertEquals(initialBalance, balanceAfterReverse)
-        
-        val tripsAfterReverse = transportPrefs.manualTripsFlow.first()
-        assertTrue(tripsAfterReverse.isEmpty())
+        assertEquals(500, balanceAfterReverse)
+        assertTrue(transportPrefs.manualTripsFlow.first().isEmpty())
+    }
+
+    // ── Recurring deduction path ──────────────────────────────────────────────
+
+    @Test
+    fun recurringDeduction_subtractsDefaultFareOnFirstEligibleCall() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        // Default fare settings are used when nothing is stored (2 legs × R22 = R44 morning).
+        val weekday = LocalDate.of(2026, 4, 27) // Monday
+        val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, weekday)
+        assertTrue(didDeduct)
+        assertEquals(456, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun recurringDeduction_isIdempotentWithinSameDayAndPeriod() = runBlocking {
+        // Regression: second call for the same period+day must not deduct again.
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.of(2026, 4, 27)
+
+        val first = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, weekday)
+        val balanceAfterFirst = transportPrefs.balanceFlow.first()
+
+        val second = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, weekday)
+        val balanceAfterSecond = transportPrefs.balanceFlow.first()
+
+        assertTrue(first)
+        assertFalse(second)
+        assertEquals(balanceAfterFirst, balanceAfterSecond)
+    }
+
+    @Test
+    fun recurringDeduction_morningAndEveningAreIndependentGuards() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.of(2026, 4, 27)
+
+        val didMorning = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, weekday)
+        val didEvening = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.EVENING, weekday)
+
+        assertTrue(didMorning)
+        assertTrue(didEvening)
+        // Both R44 deductions applied: 500 - 44 - 44 = 412
+        assertEquals(412, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun recurringDeduction_skippedWhenSkipDateMatchesDeductionDate() = runBlocking {
+        // Regression: skip-today must block the deduction and leave balance unchanged.
+        transportPrefs.forceSetBalance(500)
+        // saveSkipToday uses DeductionDayKey.today(); we match it with LocalDate.now().
+        transportPrefs.saveSkipToday(true)
+        val today = LocalDate.now()
+
+        val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, today)
+
+        assertFalse(didDeduct)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun recurringDeduction_skipOnlyAffectsMatchingDate() = runBlocking {
+        // A skip stored for one date must not prevent deduction on a different date.
+        transportPrefs.forceSetBalance(500)
+        transportPrefs.saveSkipToday(true) // skip = today
+
+        val differentDay = LocalDate.of(2026, 4, 27) // a fixed past weekday, not today
+        if (differentDay != LocalDate.now()) {
+            val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, differentDay)
+            assertTrue("Deduction on a non-skipped date should proceed", didDeduct)
+        }
+    }
+
+    @Test
+    fun recurringDeduction_zeroFareSettingsDoNotDeduct() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        // Save fare settings with all zero/disabled legs so deduction amount resolves to 0.
+        transportPrefs.saveFareSettings(
+            FareSettings(
+                morningTripLegs = listOf(TripLeg(fare = 0)),
+                eveningTripLegs = listOf(TripLeg(fare = 0))
+            )
+        )
+        val weekday = LocalDate.of(2026, 4, 27)
+        val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, weekday)
+        assertFalse(didDeduct)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun revertRecurringDeduction_refundsPeriodAndBlocksSameDayReapply() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val today = LocalDate.now()
+        val todayKey = DeductionDayKey.from(today)
+
+        val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, today)
+        assertTrue(didDeduct)
+        assertEquals(456, transportPrefs.balanceFlow.first())
+
+        val result = transportPrefs.revertRecurringDeductionsForToday(listOf(TripPeriod.MORNING))
+
+        assertEquals(44, result.refundAmount)
+        assertEquals(500, result.updatedBalance)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+        assertEquals("", transportPrefs.lastDeductionDateFlow(TripPeriod.MORNING).first())
+        assertEquals(todayKey, transportPrefs.revertedDeductionDateFlow(TripPeriod.MORNING).first())
+
+        val secondDeduction = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, today)
+        assertFalse(secondDeduction)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun revertRecurringDeduction_wholeDayBlocksUndeductedSelectedPeriod() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val today = LocalDate.now()
+        val todayKey = DeductionDayKey.from(today)
+
+        val didDeductMorning = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, today)
+        assertTrue(didDeductMorning)
+
+        val result = transportPrefs.revertRecurringDeductionsForToday(
+            listOf(TripPeriod.MORNING, TripPeriod.EVENING)
+        )
+
+        assertEquals(44, result.refundAmount)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+        assertEquals(todayKey, transportPrefs.revertedDeductionDateFlow(TripPeriod.MORNING).first())
+        assertEquals(todayKey, transportPrefs.revertedDeductionDateFlow(TripPeriod.EVENING).first())
+
+        val didDeductEvening = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.EVENING, today)
+        assertFalse(didDeductEvening)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun revertRecurringDeduction_usesRecordedAmountWhenFareSettingsChanged() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        transportPrefs.saveFareSettings(
+            FareSettings(
+                morningTripLegs = listOf(TripLeg(fare = 30)),
+                eveningTripLegs = listOf(TripLeg(fare = 0))
+            )
+        )
+        val today = LocalDate.now()
+
+        val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, today)
+        assertTrue(didDeduct)
+        assertEquals(470, transportPrefs.balanceFlow.first())
+
+        transportPrefs.saveFareSettings(
+            FareSettings(
+                morningTripLegs = listOf(TripLeg(fare = 99)),
+                eveningTripLegs = listOf(TripLeg(fare = 0))
+            )
+        )
+
+        val result = transportPrefs.revertRecurringDeductionsForToday(listOf(TripPeriod.MORNING))
+
+        assertEquals(30, result.refundAmount)
+        assertEquals(500, transportPrefs.balanceFlow.first())
     }
 }

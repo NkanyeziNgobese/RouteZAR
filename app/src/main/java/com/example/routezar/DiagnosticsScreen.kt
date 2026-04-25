@@ -40,8 +40,11 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
     val transportPrefs = remember { TransportPreferences(context) }
 
     val todayKey = DeductionDayKey.today()
+    val balance by transportPrefs.balanceFlow.collectAsState(initial = 0)
     val lastMorningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
     val lastEveningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
+    val revertedMorningDate by transportPrefs.revertedDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
+    val revertedEveningDate by transportPrefs.revertedDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
     val skipDate by transportPrefs.skipDeductionDateFlow.collectAsState(initial = null)
     val fareSettings by transportPrefs.fareSettingsFlow.collectAsState(initial = FareSettings())
 
@@ -78,6 +81,7 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
 
         DiagnosticSection(title = "Today") {
             DiagnosticRow(label = "Day Key", value = todayKey)
+            DiagnosticRow(label = "Current Balance", value = formatBalance(balance))
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -92,6 +96,16 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
                 label = "Last Evening Deduction",
                 value = lastEveningDate.ifEmpty { "Never" },
                 isHighlight = lastEveningDate == todayKey
+            )
+            DiagnosticRow(
+                label = "Morning Revert Block",
+                value = revertedMorningDate.ifEmpty { "None" },
+                isHighlight = revertedMorningDate == todayKey
+            )
+            DiagnosticRow(
+                label = "Evening Revert Block",
+                value = revertedEveningDate.ifEmpty { "None" },
+                isHighlight = revertedEveningDate == todayKey
             )
             DiagnosticRow(
                 label = "Skip Deductions Date",
