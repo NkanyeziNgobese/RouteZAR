@@ -6,6 +6,12 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-FORECAST-001 - Roll forecast horizon to the next payday on the payday itself. Fixed `findNextPayday` to treat today == observed payday as "already reached" by replacing `!normalizedToday.after(...)` with `normalizedToday.before(...)`, so the horizon advances to the following month's observed payday instead of returning today.
+  Scope: Single-line guard change in `Forecasting.kt`; updated `ForecastingTest` to remove the stale "on payday returns same day" assertion and added three new tests covering weekday nominal payday, PREVIOUS_FRIDAY-shifted payday, and day-before regression guard. No persistence, balance, deduction, or UI copy changed.
+
+- RZ-DEDUCTIONS-004 - Per-leg manual commute deductions with next-leg Home control. Replaced period-total Home deductions with a sequence of one R22-per-tap legs (Morning legs first, then Evening) backed by a per-day progress JSON in DataStore so restart resumes on the correct next leg.
+  Scope: Added `EnabledLegRef`/`DeductedLegRef`/`ManualCommuteDayPlanner` plus new `recordNextManualCommuteLegDeduction` / `reverseLatestManualCommuteLegDeductionForToday` mutation paths; Home renders a single next-leg row or completed state; Recent Trips reversal removes both the visible entry and its progress slot; legacy same-day period state still blocks duplicate charges on upgrade.
+
 - RZ-TRIPS-002 - Planned trips on unavailable or non-work days without work deductions. Made the manual-trip vs workday-commute separation explicit in Calendar add-trip mode, AddTripDialog, and Recent Trips copy, and added an instrumented test proving a weekend planned trip deducts only the trip amount without touching Morning/Evening commute state.
   Scope: Copy-only UX clarification plus a behavioral regression test; no balance, persistence, deduction, or scheduling path changed. Planned trips and configured workday commute deductions remain independent code paths.
 

@@ -97,6 +97,8 @@ Current preference keys:
 - `manual_evening_amount`
 - `manual_morning_history_id`
 - `manual_evening_history_id`
+- `manual_commute_leg_progress_date`
+- `manual_commute_leg_progress_json`
 - `fare_settings_json`
 - `manual_trips_json`
 - `calendar_unavailable_dates`
@@ -111,8 +113,8 @@ Approved balance mutation paths:
 - `recordManualTrip(trip)` for manual trip deduction plus trip-log insert
 - `reverseManualHistoryEntry(entryId)` for visible manual-history refund plus record removal
 - `reverseManualTrip(tripId)` for legacy manual trip refund compatibility; delegates to visible-history reversal
-- `recordManualCommuteDeduction(type, date)` for explicit same-day Morning/Evening commute deductions
-- `reverseManualCommuteDeductionForToday(type)` for same-day manual commute correction
+- `recordNextManualCommuteLegDeduction(date)` for one-leg-at-a-time same-day commute deductions following the configured Morning-then-Evening order
+- `reverseLatestManualCommuteLegDeductionForToday(date)` for same-day per-leg commute undo (with legacy period-level fallback for upgraded installs)
 - `applyRecurringDeductionIfEligible(type, date)` for legacy compatibility only; production manual-first mode no-ops this path
 - `revertRecurringDeductionsForToday(periods)` for legacy automatic recovery compatibility only
 - `forceSetBalance(balance)` for tests and explicitly guarded one-time migrations only
@@ -158,14 +160,29 @@ Once-off trips planned through the calendar persist their intended date in the s
 ## Manual Commute Deduction Model
 RouteZAR no longer schedules background commute deductions. App startup calls `WorkScheduler.cancelDeductions(context)` to cancel unique work named `MorningDeduction` and `EveningDeduction`, then runs `migrateManualFirstDeductionsIfNeeded()` to enable manual-first mode without touching balance.
 
-Home exposes explicit same-day Morning and Evening controls:
-- `recordManualCommuteDeduction(type, date)` subtracts the configured period total only after a user tap.
-- `manual_morning_date` and `manual_evening_date` block repeated taps for the same period and date.
-- `manual_morning_amount` and `manual_evening_amount` preserve the exact amount to refund if the user taps Undo later.
-- `manual_morning_history_id` and `manual_evening_history_id` point to the visible history entry created for the current guarded manual commute deduction.
-- `reverseManualCommuteDeductionForToday(type)` reverses the matching visible history entry when available, falls back to the stored same-day amount for older state, removes the manual period state, and leaves manual-first mode enabled.
+Manual commute deductions are now per-leg. Home renders exactly one actionable row for the next enabled leg, or a "complete for today" state once every enabled leg has been deducted today.
 
-Manual commute deductions are written into `manual_trips_json` as period-level visible history records. They are not per-leg transaction records.
+Leg sequence:
+- `ManualCommuteDayPlanner.enabledLegSequence(fareSettings)` walks Morning legs in configured order first, then Evening legs in configured order, skipping any leg that is disabled or has a zero fare.
+- `ManualCommuteDayPlanner.nextLeg(...)` returns the first leg not present in today's per-leg progress and not inside a legacy-locked period.
+
+Mutation API:
+- `recordNextManualCommuteLegDeduction(date)` deducts only the next enabled leg, prepends a per-leg visible history entry to `manual_trips_json` (with `legIndex` and `source` set to `MORNING_COMMUTE` / `EVENING_COMMUTE`), appends the leg to today's progress list, and clears the matching legacy reverted-date guard so the user can re-deduct after a refund.
+- `reverseLatestManualCommuteLegDeductionForToday(date)` refunds only the most recently deducted leg, removes its history entry, and drops it from today's progress list. If there is no per-leg progress for today but a legacy `manual_<period>_date == today` exists (pre-per-leg install upgraded today), it falls back to refunding that legacy period state.
+
+Per-day persistence keys:
+- `manual_commute_leg_progress_date` scopes the progress JSON to a single day. Reads outside that day are treated as an empty progress list.
+- `manual_commute_leg_progress_json` stores the ordered list of `(period, legIndex, amount, historyId, timestamp)` tuples deducted today.
+
+Same-day duplicate protection:
+- A leg already in today's progress JSON is never re-deducted.
+- An entire period is treated as already deducted today when either `manual_<period>_date == today` (pre-per-leg install upgraded today) or `last_<period>_date == today` (stale legacy automatic guard). This is what prevents duplicate charges across an upgrade.
+
+Visible history consistency:
+- Every per-leg deduction creates one `MORNING_COMMUTE` or `EVENING_COMMUTE` record with `legIndex` set, `serviceDateKey` set to the deduction date, and `balanceAfter` set to the recorded balance after the deduction.
+- Reversing a per-leg record through `reverseManualHistoryEntry(entryId)` from Recent Trips also removes the matching entry from `manual_commute_leg_progress_json` so the next-leg pointer recovers that slot.
+
+The legacy keys `manual_<period>_date`, `manual_<period>_amount`, and `manual_<period>_history_id` are read-only inputs to the per-leg flow now. They are only written by the deprecated period-level seed used in tests and by older app versions; new per-leg deductions never write to them.
 
 ## Legacy Automatic Containment
 `DeductionWorker` remains only so WorkManager can instantiate stale work from older app versions. Its `doWork()` immediately returns success and never calls a balance mutation.

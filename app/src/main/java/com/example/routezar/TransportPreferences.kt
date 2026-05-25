@@ -27,15 +27,15 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
  *
  * ## Approved balance mutation paths
  * All changes to the stored balance must go through exactly one of these:
- *   - [adjustBalance]                        — relative delta (top-up, positive or negative)
- *   - [recordManualTrip]                     — subtracts trip amount, appends trip log entry
- *   - [reverseManualTrip]                    — refunds a previously logged trip
- *   - [reverseManualHistoryEntry]            - refunds one visible manual history entry
- *   - [recordManualCommuteDeduction]         - subtracts an explicit same-day commute period
- *   - [reverseManualCommuteDeductionForToday] - refunds an explicit same-day commute period
- *   - [applyRecurringDeductionIfEligible]    - legacy compatibility path
- *   - [revertRecurringDeductionsForToday]    - legacy compatibility path
- *   - [forceSetBalance]                      — ABSOLUTE OVERWRITE — tests and migrations only
+ *   - [adjustBalance]                              — relative delta (top-up, positive or negative)
+ *   - [recordManualTrip]                           — subtracts trip amount, appends trip log entry
+ *   - [reverseManualTrip]                          — refunds a previously logged trip
+ *   - [reverseManualHistoryEntry]                  — refunds one visible manual history entry
+ *   - [recordNextManualCommuteLegDeduction]        — subtracts the next enabled same-day commute leg
+ *   - [reverseLatestManualCommuteLegDeductionForToday] — refunds the most recent same-day commute leg
+ *   - [applyRecurringDeductionIfEligible]          — legacy compatibility path
+ *   - [revertRecurringDeductionsForToday]          — legacy compatibility path
+ *   - [forceSetBalance]                            — ABSOLUTE OVERWRITE — tests and migrations only
  *
  * ## Invariants
  *   1. The DataStore value is the authoritative balance. Nothing else is canonical.
@@ -63,6 +63,8 @@ class TransportPreferences(private val context: Context) {
         val MANUAL_EVENING_DEDUCTION_AMOUNT_KEY = intPreferencesKey("manual_evening_amount")
         val MANUAL_MORNING_DEDUCTION_HISTORY_ID_KEY = stringPreferencesKey("manual_morning_history_id")
         val MANUAL_EVENING_DEDUCTION_HISTORY_ID_KEY = stringPreferencesKey("manual_evening_history_id")
+        val MANUAL_COMMUTE_LEG_PROGRESS_DATE_KEY = stringPreferencesKey("manual_commute_leg_progress_date")
+        val MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY = stringPreferencesKey("manual_commute_leg_progress_json")
         val FARE_SETTINGS_JSON_KEY = stringPreferencesKey("fare_settings_json")
         val MANUAL_TRIPS_JSON_KEY = stringPreferencesKey("manual_trips_json")
         val CALENDAR_UNAVAILABLE_DATES_KEY = stringSetPreferencesKey("calendar_unavailable_dates")
@@ -108,7 +110,7 @@ class TransportPreferences(private val context: Context) {
      * Absolute balance overwrite. Replaces whatever is stored with [balance] unconditionally.
      *
      * **Use only in tests or one-time data migrations.** For normal balance changes use
-     * [adjustBalance], [recordManualTrip], or [recordManualCommuteDeduction].
+     * [adjustBalance], [recordManualTrip], or [recordNextManualCommuteLegDeduction].
      *
      * Calling this unconditionally at startup was the root cause of the balance-reset bug
      * (hardcoded value silently overwrote the user's real balance). Never do that.
@@ -125,6 +127,23 @@ class TransportPreferences(private val context: Context) {
     internal suspend fun clearAllStateForTesting() {
         context.dataStore.edit { preferences ->
             preferences.clear()
+        }
+    }
+
+    /**
+     * Seeds legacy period-level morning commute state for a given day. Simulates an
+     * install that recorded a same-day morning deduction via the pre-per-leg API so
+     * the per-leg upgrade migration path can be tested. Tests only.
+     */
+    internal suspend fun seedLegacyMorningCommuteForTesting(
+        dayKey: String,
+        amount: Int,
+        historyId: String
+    ) {
+        context.dataStore.edit { preferences ->
+            preferences[MANUAL_MORNING_DEDUCTION_DATE_KEY] = dayKey
+            preferences[MANUAL_MORNING_DEDUCTION_AMOUNT_KEY] = amount
+            preferences[MANUAL_MORNING_DEDUCTION_HISTORY_ID_KEY] = historyId
         }
     }
 
@@ -326,6 +345,30 @@ class TransportPreferences(private val context: Context) {
         preferences[key] ?: 0
     }
 
+    /**
+     * Per-leg commute progress scoped to today. Empty when no leg has been deducted
+     * today (or when the stored progress date is from a previous day). Used by Home
+     * to render exactly one next-leg row, and to power same-day Undo.
+     */
+    val manualCommuteLegProgressForTodayFlow: Flow<List<DeductedLegRef>> = preferencesFlow.map { preferences ->
+        val todayKey = DeductionDayKey.today()
+        if (preferences[MANUAL_COMMUTE_LEG_PROGRESS_DATE_KEY] == todayKey) {
+            ManualCommuteLegProgressJson.deserialize(preferences[MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY])
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * Periods locked for today by pre-per-leg state. If a previous app version wrote
+     * `manual_<period>_date == today` (period-total deduction) or if a stale legacy
+     * automatic guard fired today, the whole period is treated as already deducted
+     * so new per-leg deductions cannot double-charge for the same period today.
+     */
+    val legacyLockedCommutePeriodsForTodayFlow: Flow<Set<TripPeriod>> = preferencesFlow.map { preferences ->
+        legacyLockedPeriodsForToday(preferences, DeductionDayKey.today())
+    }
+
     suspend fun saveLastDeductionDate(type: TripPeriod, dateStr: String) {
         context.dataStore.edit { preferences ->
             val key = lastDeductionDateKey(type)
@@ -333,17 +376,27 @@ class TransportPreferences(private val context: Context) {
         }
     }
 
-    suspend fun recordManualCommuteDeduction(
-        type: TripPeriod,
+    /**
+     * Deduct the next enabled commute leg for [date]. Legs are visited in the order
+     * "all enabled morning legs in configured order, then all enabled evening legs".
+     * Disabled and zero-fare legs are skipped completely.
+     *
+     * Same-day duplicate protection:
+     *   - A leg already present in the per-day progress JSON is never re-deducted.
+     *   - A whole period is treated as already deducted today when either:
+     *       * legacy `manual_<period>_date == today` (pre-per-leg install upgraded today), or
+     *       * legacy `last_<period>_date == today` (stale automatic guard fired today).
+     */
+    suspend fun recordNextManualCommuteLegDeduction(
         date: LocalDate = LocalDate.now()
-    ): ManualCommuteDeductionResult {
+    ): ManualCommuteLegDeductionResult {
         val dayKey = DeductionDayKey.from(date)
-        var result = ManualCommuteDeductionResult(
-            period = type,
+        var result = ManualCommuteLegDeductionResult(
+            legRef = null,
             date = dayKey,
             amount = 0,
             updatedBalance = DEFAULT_BALANCE,
-            outcome = ManualCommuteDeductionOutcome.NO_CONFIGURED_FARE
+            outcome = ManualCommuteLegDeductionOutcome.NO_ENABLED_LEGS
         )
 
         context.dataStore.edit { preferences ->
@@ -352,33 +405,6 @@ class TransportPreferences(private val context: Context) {
             preferences.remove(SKIP_DEDUCTION_DATE_KEY)
 
             val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
-            val manualDateKey = manualDeductionDateKey(type)
-            val manualAmountKey = manualDeductionAmountKey(type)
-            val manualHistoryIdKey = manualDeductionHistoryIdKey(type)
-            val legacyDateKey = lastDeductionDateKey(type)
-            val legacyAmountKey = lastDeductionAmountKey(type)
-
-            if (preferences[manualDateKey] == dayKey) {
-                result = ManualCommuteDeductionResult(
-                    period = type,
-                    date = dayKey,
-                    amount = preferences[manualAmountKey] ?: 0,
-                    updatedBalance = currentBalance,
-                    outcome = ManualCommuteDeductionOutcome.ALREADY_MANUALLY_DEDUCTED
-                )
-                return@edit
-            }
-
-            if (preferences[legacyDateKey] == dayKey) {
-                result = ManualCommuteDeductionResult(
-                    period = type,
-                    date = dayKey,
-                    amount = preferences[legacyAmountKey] ?: 0,
-                    updatedBalance = currentBalance,
-                    outcome = ManualCommuteDeductionOutcome.LEGACY_AUTOMATIC_ALREADY_DEDUCTED
-                )
-                return@edit
-            }
 
             val rawFareSettings = preferences[FARE_SETTINGS_JSON_KEY]
             val normalizedFareSettings = FareSettingsJson.deserialize(rawFareSettings).normalized()
@@ -387,59 +413,101 @@ class TransportPreferences(private val context: Context) {
                 preferences[FARE_SETTINGS_JSON_KEY] = normalizedFareSettingsJson
             }
 
-            val deductionAmount = normalizedFareSettings.totalFor(type)
-            if (deductionAmount <= 0) {
-                result = ManualCommuteDeductionResult(
-                    period = type,
-                    date = dayKey,
-                    amount = 0,
+            val sequence = ManualCommuteDayPlanner.enabledLegSequence(normalizedFareSettings)
+            if (sequence.isEmpty()) {
+                result = result.copy(
                     updatedBalance = currentBalance,
-                    outcome = ManualCommuteDeductionOutcome.NO_CONFIGURED_FARE
+                    outcome = ManualCommuteLegDeductionOutcome.NO_ENABLED_LEGS
                 )
                 return@edit
             }
 
-            val updatedBalance = currentBalance - deductionAmount
+            val progress = progressForDay(preferences, dayKey)
+            val legacyLockedPeriods = legacyLockedPeriodsForToday(preferences, dayKey)
+
+            val nextLeg = ManualCommuteDayPlanner.nextLeg(
+                fareSettings = normalizedFareSettings,
+                deductedLegs = progress,
+                legacyLockedPeriods = legacyLockedPeriods
+            )
+
+            if (nextLeg == null) {
+                val outcome = if (legacyLockedPeriods.any { period ->
+                        preferences[lastDeductionDateKey(period)] == dayKey &&
+                            preferences[manualDeductionDateKey(period)] != dayKey
+                    }) {
+                    ManualCommuteLegDeductionOutcome.LEGACY_AUTOMATIC_ALREADY_DEDUCTED
+                } else {
+                    ManualCommuteLegDeductionOutcome.ALREADY_COMPLETE_TODAY
+                }
+                result = result.copy(
+                    updatedBalance = currentBalance,
+                    outcome = outcome
+                )
+                return@edit
+            }
+
+            val updatedBalance = currentBalance - nextLeg.fare
+            val historyId = UUID.randomUUID().toString()
+            val timestamp = System.currentTimeMillis()
+
             val historyEntry = ManualTripRecord(
-                id = UUID.randomUUID().toString(),
+                id = historyId,
                 type = null,
-                amount = deductionAmount,
-                timestampMillis = System.currentTimeMillis(),
-                source = ManualTripHistorySource.fromTripPeriod(type),
+                amount = nextLeg.fare,
+                timestampMillis = timestamp,
+                source = ManualTripHistorySource.fromTripPeriod(nextLeg.period),
                 serviceDateKey = dayKey,
-                balanceAfter = updatedBalance
+                balanceAfter = updatedBalance,
+                legIndex = nextLeg.legIndex
             ).normalized()
-            preferences[BALANCE_KEY] = updatedBalance
-            preferences[manualDateKey] = dayKey
-            preferences[manualAmountKey] = deductionAmount
-            preferences[manualHistoryIdKey] = historyEntry.id
-            preferences.remove(revertedDeductionDateKey(type))
 
             val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
             preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(
                 listOf(historyEntry) + existingTrips
             )
 
-            result = ManualCommuteDeductionResult(
-                period = type,
+            val updatedProgress = progress + DeductedLegRef(
+                period = nextLeg.period,
+                legIndex = nextLeg.legIndex,
+                amount = nextLeg.fare,
+                historyId = historyId,
+                timestampMillis = timestamp
+            )
+            preferences[MANUAL_COMMUTE_LEG_PROGRESS_DATE_KEY] = dayKey
+            preferences[MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY] =
+                ManualCommuteLegProgressJson.serialize(updatedProgress)
+            preferences[BALANCE_KEY] = updatedBalance
+            preferences.remove(revertedDeductionDateKey(nextLeg.period))
+
+            result = ManualCommuteLegDeductionResult(
+                legRef = nextLeg,
                 date = dayKey,
-                amount = deductionAmount,
+                amount = nextLeg.fare,
                 updatedBalance = updatedBalance,
-                outcome = ManualCommuteDeductionOutcome.DEDUCTED
+                outcome = ManualCommuteLegDeductionOutcome.DEDUCTED
             )
         }
 
         return result
     }
 
-    suspend fun reverseManualCommuteDeductionForToday(type: TripPeriod): ManualCommuteReversalResult {
-        val dayKey = DeductionDayKey.today()
-        var result = ManualCommuteReversalResult(
-            period = type,
+    /**
+     * Undo the most recently deducted commute leg for today. If today has any
+     * per-leg progress, only that one leg's amount is refunded and its visible
+     * history entry is removed. If only legacy period-level state from a previous
+     * version exists for today, that period's recorded amount is refunded instead.
+     */
+    suspend fun reverseLatestManualCommuteLegDeductionForToday(
+        date: LocalDate = LocalDate.now()
+    ): ManualCommuteLegReversalResult {
+        val dayKey = DeductionDayKey.from(date)
+        var result = ManualCommuteLegReversalResult(
+            legRef = null,
             date = dayKey,
             amount = 0,
             updatedBalance = DEFAULT_BALANCE,
-            outcome = ManualCommuteReversalOutcome.NOT_DEDUCTED_TODAY
+            outcome = ManualCommuteLegReversalOutcome.NOT_DEDUCTED_TODAY
         )
 
         context.dataStore.edit { preferences ->
@@ -448,58 +516,101 @@ class TransportPreferences(private val context: Context) {
             preferences.remove(SKIP_DEDUCTION_DATE_KEY)
 
             val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
-            val manualDateKey = manualDeductionDateKey(type)
-            val manualAmountKey = manualDeductionAmountKey(type)
-            val manualHistoryIdKey = manualDeductionHistoryIdKey(type)
+            val progress = progressForDay(preferences, dayKey)
 
-            if (preferences[manualDateKey] != dayKey) {
-                result = ManualCommuteReversalResult(
-                    period = type,
+            if (progress.isNotEmpty()) {
+                val lastLeg = progress.last()
+                val updatedBalance = currentBalance + lastLeg.amount
+                preferences[BALANCE_KEY] = updatedBalance
+
+                lastLeg.historyId?.let { historyId ->
+                    val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+                    val updatedTrips = existingTrips.filter { trip -> trip.id != historyId }
+                    preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(updatedTrips)
+                }
+
+                val updatedProgress = progress.dropLast(1)
+                if (updatedProgress.isEmpty()) {
+                    preferences.remove(MANUAL_COMMUTE_LEG_PROGRESS_DATE_KEY)
+                    preferences.remove(MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY)
+                } else {
+                    preferences[MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY] =
+                        ManualCommuteLegProgressJson.serialize(updatedProgress)
+                }
+
+                result = ManualCommuteLegReversalResult(
+                    legRef = lastLeg,
                     date = dayKey,
-                    amount = 0,
-                    updatedBalance = currentBalance,
-                    outcome = ManualCommuteReversalOutcome.NOT_DEDUCTED_TODAY
+                    amount = lastLeg.amount,
+                    updatedBalance = updatedBalance,
+                    outcome = ManualCommuteLegReversalOutcome.REVERSED
                 )
                 return@edit
             }
 
-            val historyEntryId = preferences[manualHistoryIdKey]
-            if (historyEntryId != null) {
-                val historyReversal = reverseManualHistoryEntryInPreferences(
-                    preferences = preferences,
-                    entryId = historyEntryId
-                ) { entry ->
-                    entry.source.tripPeriod == type && entry.serviceDateKey == dayKey
-                }
-                if (historyReversal.didReverse) {
-                    result = ManualCommuteReversalResult(
-                        period = type,
-                        date = dayKey,
-                        amount = historyReversal.amount,
-                        updatedBalance = historyReversal.updatedBalance,
-                        outcome = ManualCommuteReversalOutcome.REVERSED
-                    )
-                    return@edit
-                }
+            // No per-leg progress today. Fall back to legacy period-level state from a
+            // pre-per-leg install so the user can still undo today's commute charge.
+            val legacyPeriod = listOf(TripPeriod.EVENING, TripPeriod.MORNING).firstOrNull { period ->
+                preferences[manualDeductionDateKey(period)] == dayKey
             }
 
-            val amountToRefund = preferences[manualAmountKey]?.takeIf { amount -> amount > 0 } ?: 0
-            val updatedBalance = currentBalance + amountToRefund
-            preferences[BALANCE_KEY] = updatedBalance
-            preferences.remove(manualDateKey)
-            preferences.remove(manualAmountKey)
-            preferences.remove(manualHistoryIdKey)
+            if (legacyPeriod != null) {
+                val amount = preferences[manualDeductionAmountKey(legacyPeriod)]
+                    ?.takeIf { it > 0 } ?: 0
+                val historyId = preferences[manualDeductionHistoryIdKey(legacyPeriod)]
+                val updatedBalance = currentBalance + amount
+                preferences[BALANCE_KEY] = updatedBalance
 
-            result = ManualCommuteReversalResult(
-                period = type,
-                date = dayKey,
-                amount = amountToRefund,
-                updatedBalance = updatedBalance,
-                outcome = ManualCommuteReversalOutcome.REVERSED
-            )
+                historyId?.let {
+                    val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+                    val updatedTrips = existingTrips.filter { trip -> trip.id != historyId }
+                    preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(updatedTrips)
+                }
+
+                preferences.remove(manualDeductionDateKey(legacyPeriod))
+                preferences.remove(manualDeductionAmountKey(legacyPeriod))
+                preferences.remove(manualDeductionHistoryIdKey(legacyPeriod))
+
+                result = ManualCommuteLegReversalResult(
+                    legRef = DeductedLegRef(
+                        period = legacyPeriod,
+                        legIndex = -1,
+                        amount = amount,
+                        historyId = historyId,
+                        timestampMillis = 0L
+                    ),
+                    date = dayKey,
+                    amount = amount,
+                    updatedBalance = updatedBalance,
+                    outcome = ManualCommuteLegReversalOutcome.REVERSED
+                )
+                return@edit
+            }
+
+            result = result.copy(updatedBalance = currentBalance)
         }
 
         return result
+    }
+
+    private fun progressForDay(
+        preferences: Preferences,
+        dayKey: String
+    ): List<DeductedLegRef> {
+        if (preferences[MANUAL_COMMUTE_LEG_PROGRESS_DATE_KEY] != dayKey) {
+            return emptyList()
+        }
+        return ManualCommuteLegProgressJson.deserialize(
+            preferences[MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY]
+        )
+    }
+
+    private fun legacyLockedPeriodsForToday(
+        preferences: Preferences,
+        dayKey: String
+    ): Set<TripPeriod> = TripPeriod.entries.filterTo(mutableSetOf()) { period ->
+        preferences[manualDeductionDateKey(period)] == dayKey ||
+            preferences[lastDeductionDateKey(period)] == dayKey
     }
 
     suspend fun revertRecurringDeductionsForToday(periods: Collection<TripPeriod>): DeductionRevertResult {
@@ -671,14 +782,39 @@ class TransportPreferences(private val context: Context) {
         entry: ManualTripRecord
     ) {
         val period = entry.source.tripPeriod ?: return
-        val historyIdKey = manualDeductionHistoryIdKey(period)
-        val storedHistoryId = preferences[historyIdKey]
-        val storedDate = preferences[manualDeductionDateKey(period)]
 
-        if (storedHistoryId == entry.id || (storedHistoryId == null && storedDate == entry.serviceDateKey)) {
-            preferences.remove(manualDeductionDateKey(period))
-            preferences.remove(manualDeductionAmountKey(period))
-            preferences.remove(historyIdKey)
+        // Legacy period-level state — only matches whole-period history entries.
+        if (entry.legIndex == null) {
+            val historyIdKey = manualDeductionHistoryIdKey(period)
+            val storedHistoryId = preferences[historyIdKey]
+            val storedDate = preferences[manualDeductionDateKey(period)]
+
+            if (storedHistoryId == entry.id ||
+                (storedHistoryId == null && storedDate == entry.serviceDateKey)
+            ) {
+                preferences.remove(manualDeductionDateKey(period))
+                preferences.remove(manualDeductionAmountKey(period))
+                preferences.remove(historyIdKey)
+            }
+        }
+
+        // Per-leg progress entry — remove the matching leg from today's progress list
+        // so the next-leg pointer recovers that slot.
+        val progressDate = preferences[MANUAL_COMMUTE_LEG_PROGRESS_DATE_KEY]
+        if (progressDate != null && progressDate == entry.serviceDateKey) {
+            val progress = ManualCommuteLegProgressJson.deserialize(
+                preferences[MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY]
+            )
+            val updatedProgress = progress.filterNot { leg -> leg.historyId == entry.id }
+            if (updatedProgress.size != progress.size) {
+                if (updatedProgress.isEmpty()) {
+                    preferences.remove(MANUAL_COMMUTE_LEG_PROGRESS_DATE_KEY)
+                    preferences.remove(MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY)
+                } else {
+                    preferences[MANUAL_COMMUTE_LEG_PROGRESS_JSON_KEY] =
+                        ManualCommuteLegProgressJson.serialize(updatedProgress)
+                }
+            }
         }
     }
 
@@ -708,38 +844,38 @@ data class ManualHistoryReversalResult(
         get() = outcome == ManualHistoryReversalOutcome.REVERSED
 }
 
-enum class ManualCommuteDeductionOutcome {
+enum class ManualCommuteLegDeductionOutcome {
     DEDUCTED,
-    ALREADY_MANUALLY_DEDUCTED,
+    ALREADY_COMPLETE_TODAY,
     LEGACY_AUTOMATIC_ALREADY_DEDUCTED,
-    NO_CONFIGURED_FARE
+    NO_ENABLED_LEGS
 }
 
-data class ManualCommuteDeductionResult(
-    val period: TripPeriod,
+data class ManualCommuteLegDeductionResult(
+    val legRef: EnabledLegRef?,
     val date: String,
     val amount: Int,
     val updatedBalance: Int,
-    val outcome: ManualCommuteDeductionOutcome
+    val outcome: ManualCommuteLegDeductionOutcome
 ) {
     val didDeduct: Boolean
-        get() = outcome == ManualCommuteDeductionOutcome.DEDUCTED
+        get() = outcome == ManualCommuteLegDeductionOutcome.DEDUCTED
 }
 
-enum class ManualCommuteReversalOutcome {
+enum class ManualCommuteLegReversalOutcome {
     REVERSED,
     NOT_DEDUCTED_TODAY
 }
 
-data class ManualCommuteReversalResult(
-    val period: TripPeriod,
+data class ManualCommuteLegReversalResult(
+    val legRef: DeductedLegRef?,
     val date: String,
     val amount: Int,
     val updatedBalance: Int,
-    val outcome: ManualCommuteReversalOutcome
+    val outcome: ManualCommuteLegReversalOutcome
 ) {
     val didReverse: Boolean
-        get() = outcome == ManualCommuteReversalOutcome.REVERSED
+        get() = outcome == ManualCommuteLegReversalOutcome.REVERSED
 }
 
 data class RevertedRecurringDeduction(

@@ -15,7 +15,7 @@ This file is the durable handoff for RouteZAR work.
 - The app tracks a stored transport balance, configurable morning/evening fare legs, manual once-off trips, explicit manual morning/evening commute deductions, recent trips, payday forecasting, commute diagnostics, and a calendar with persisted unavailable workdays.
 - The canonical persisted balance lives in DataStore under the `transport_prefs` store. Startup must not seed or overwrite balance.
 - The main navigation is in-memory inside `MainActivity` with screens keyed as `home`, `settings`, `recent_trips`, `forecast`, `diagnostics`, and `calendar`.
-- The current plan focus is future-date trip planning and planned-trip behavior on unavailable or non-work days.
+- No active plan focus track. Last shipped feature: per-leg manual commute deductions (RZ-DEDUCTIONS-004).
 
 ## Shipped Scope
 - Home screen with:

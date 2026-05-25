@@ -73,7 +73,7 @@ object PaydayForecasting {
             paydayPolicy = paydayPolicy
         )
 
-        if (!normalizedToday.after(thisMonthObservedPayday)) {
+        if (normalizedToday.before(thisMonthObservedPayday)) {
             return thisMonthObservedPayday
         }
 

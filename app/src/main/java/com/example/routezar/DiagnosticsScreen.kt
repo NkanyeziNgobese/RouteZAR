@@ -51,6 +51,14 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
     val revertedMorningDate by transportPrefs.revertedDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
     val revertedEveningDate by transportPrefs.revertedDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
     val fareSettings by transportPrefs.fareSettingsFlow.collectAsState(initial = FareSettings())
+    val legProgress by transportPrefs.manualCommuteLegProgressForTodayFlow.collectAsState(initial = emptyList())
+    val legacyLockedPeriods by transportPrefs.legacyLockedCommutePeriodsForTodayFlow.collectAsState(initial = emptySet())
+    val nextLeg = ManualCommuteDayPlanner.nextLeg(
+        fareSettings = fareSettings,
+        deductedLegs = legProgress,
+        legacyLockedPeriods = legacyLockedPeriods
+    )
+    val totalEnabledLegs = ManualCommuteDayPlanner.enabledLegSequence(fareSettings).size
 
     Column(
         modifier = Modifier
@@ -95,7 +103,40 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        DiagnosticSection(title = "Manual Commute") {
+        DiagnosticSection(title = "Per-leg Commute Progress (Today)") {
+            DiagnosticRow(
+                label = "Enabled legs configured",
+                value = totalEnabledLegs.toString()
+            )
+            DiagnosticRow(
+                label = "Legs deducted today",
+                value = legProgress.size.toString(),
+                isHighlight = legProgress.isNotEmpty()
+            )
+            DiagnosticRow(
+                label = "Next leg",
+                value = nextLeg?.let { leg ->
+                    "${leg.displayName()} (${formatBalance(leg.fare)})"
+                } ?: if (totalEnabledLegs == 0) "None configured" else "All deducted",
+                isHighlight = nextLeg == null && totalEnabledLegs > 0
+            )
+            if (legacyLockedPeriods.isNotEmpty()) {
+                DiagnosticRow(
+                    label = "Legacy-locked periods",
+                    value = legacyLockedPeriods.joinToString { period ->
+                        when (period) {
+                            TripPeriod.MORNING -> "Morning"
+                            TripPeriod.EVENING -> "Evening"
+                        }
+                    },
+                    isHighlight = true
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        DiagnosticSection(title = "Manual Commute (Legacy)") {
             DiagnosticRow(
                 label = "Morning Manual Date",
                 value = manualMorningDate.ifEmpty { "Never" },

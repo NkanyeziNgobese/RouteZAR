@@ -53,13 +53,15 @@ data class ManualTripRecord(
     val timestampMillis: Long,
     val source: ManualTripHistorySource = ManualTripHistorySource.ONCE_OFF,
     val serviceDateKey: String? = null,
-    val balanceAfter: Int? = null
+    val balanceAfter: Int? = null,
+    val legIndex: Int? = null
 ) {
     fun normalized(): ManualTripRecord = copy(
         type = if (source == ManualTripHistorySource.ONCE_OFF) type else null,
         amount = amount.coerceAtLeast(0),
         note = note.trim(),
-        serviceDateKey = serviceDateKey?.trim()?.takeIf { dateKey -> dateKey.isNotBlank() }
+        serviceDateKey = serviceDateKey?.trim()?.takeIf { dateKey -> dateKey.isNotBlank() },
+        legIndex = if (source == ManualTripHistorySource.ONCE_OFF) null else legIndex?.takeIf { index -> index >= 0 }
     )
 }
 
@@ -111,6 +113,7 @@ object ManualTripJson {
     private const val TIMESTAMP_MILLIS_KEY = "timestampMillis"
     private const val SERVICE_DATE_KEY = "serviceDateKey"
     private const val BALANCE_AFTER_KEY = "balanceAfter"
+    private const val LEG_INDEX_KEY = "legIndex"
 
     fun serialize(trips: List<ManualTripRecord>): String =
         JSONArray().apply {
@@ -131,6 +134,9 @@ object ManualTripJson {
                 }
                 normalizedTrip.balanceAfter?.let { balanceAfter ->
                     tripJson.put(BALANCE_AFTER_KEY, balanceAfter)
+                }
+                normalizedTrip.legIndex?.let { legIndex ->
+                    tripJson.put(LEG_INDEX_KEY, legIndex)
                 }
 
                 put(tripJson)
@@ -181,6 +187,14 @@ object ManualTripJson {
                                 !tripJson.isNull(BALANCE_AFTER_KEY)
                             ) {
                                 tripJson.optInt(BALANCE_AFTER_KEY)
+                            } else {
+                                null
+                            },
+                            legIndex = if (
+                                tripJson.has(LEG_INDEX_KEY) &&
+                                !tripJson.isNull(LEG_INDEX_KEY)
+                            ) {
+                                tripJson.optInt(LEG_INDEX_KEY).takeIf { index -> index >= 0 }
                             } else {
                                 null
                             }

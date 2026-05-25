@@ -11,7 +11,6 @@ class ForecastingTest {
     @Test
     fun findNextPayday_weekday25_returnsThe25th() {
         val beforePayday = calendarOf(2026, 8, 20)
-        val onPayday = calendarOf(2026, 8, 25)
 
         assertCalendarDate(
             year = 2026,
@@ -19,11 +18,46 @@ class ForecastingTest {
             day = 25,
             actual = PaydayForecasting.findNextPayday(beforePayday)
         )
+    }
+
+    @Test
+    fun findNextPayday_onWeekdayNominalPayday_rollsToNextMonth() {
+        // Aug 25, 2026 is a Tuesday — nominal and observed payday are the same day
+        val onPayday = calendarOf(2026, 8, 25)
+
+        // On the payday itself the horizon must advance to Sep 25 (also a Friday, no shift)
+        assertCalendarDate(
+            year = 2026,
+            month = 9,
+            day = 25,
+            actual = PaydayForecasting.findNextPayday(onPayday)
+        )
+    }
+
+    @Test
+    fun findNextPayday_onObservedPreviousFridayPayday_rollsToNextMonth() {
+        // Apr 25, 2026 is a Saturday; observed payday shifts back to Apr 24 (Friday)
+        val onObservedPayday = calendarOf(2026, 4, 24)
+
+        // On Apr 24 the horizon must advance to May 25 (Monday, no shift)
+        assertCalendarDate(
+            year = 2026,
+            month = 5,
+            day = 25,
+            actual = PaydayForecasting.findNextPayday(onObservedPayday)
+        )
+    }
+
+    @Test
+    fun findNextPayday_dayBeforeObservedPayday_returnsThisMonthPayday() {
+        // Aug 24, 2026 is a Monday — one day before the Aug 25 Tuesday payday
+        val dayBefore = calendarOf(2026, 8, 24)
+
         assertCalendarDate(
             year = 2026,
             month = 8,
             day = 25,
-            actual = PaydayForecasting.findNextPayday(onPayday)
+            actual = PaydayForecasting.findNextPayday(dayBefore)
         )
     }
 

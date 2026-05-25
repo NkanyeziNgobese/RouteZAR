@@ -196,135 +196,278 @@ class TransportPreferencesTest {
         assertTrue(transportPrefs.manualTripsFlow.first().isEmpty())
     }
 
+    // ── Per-leg manual commute path ──────────────────────────────────────────
+
     @Test
-    fun manualCommuteDeduction_subtractsConfiguredPeriodFareAndPersistsDate() = runBlocking {
+    fun recordNextLeg_followsMorningThenEveningSequenceWithDefaultFare() = runBlocking {
         transportPrefs.forceSetBalance(500)
         val weekday = LocalDate.of(2026, 4, 27)
 
-        val result = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
+        val morningLeg1 = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        val morningLeg2 = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        val eveningLeg1 = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        val eveningLeg2 = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
 
-        assertTrue(result.didDeduct)
-        assertEquals(44, result.amount)
-        assertEquals(456, result.updatedBalance)
-        assertEquals(456, transportPrefs.balanceFlow.first())
-        assertEquals(
-            DeductionDayKey.from(weekday),
-            transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.MORNING).first()
-        )
-        assertEquals(44, transportPrefs.manualCommuteDeductionAmountFlow(TripPeriod.MORNING).first())
-        val historyEntry = transportPrefs.manualTripsFlow.first().single()
-        assertEquals(ManualTripHistorySource.MORNING_COMMUTE, historyEntry.source)
-        assertEquals(44, historyEntry.amount)
-        assertEquals(DeductionDayKey.from(weekday), historyEntry.serviceDateKey)
-        assertEquals(456, historyEntry.balanceAfter)
+        assertTrue(morningLeg1.didDeduct)
+        assertEquals(TripPeriod.MORNING, morningLeg1.legRef?.period)
+        assertEquals(0, morningLeg1.legRef?.legIndex)
+        assertEquals(22, morningLeg1.amount)
+
+        assertTrue(morningLeg2.didDeduct)
+        assertEquals(TripPeriod.MORNING, morningLeg2.legRef?.period)
+        assertEquals(1, morningLeg2.legRef?.legIndex)
+
+        assertTrue(eveningLeg1.didDeduct)
+        assertEquals(TripPeriod.EVENING, eveningLeg1.legRef?.period)
+        assertEquals(0, eveningLeg1.legRef?.legIndex)
+
+        assertTrue(eveningLeg2.didDeduct)
+        assertEquals(TripPeriod.EVENING, eveningLeg2.legRef?.period)
+        assertEquals(1, eveningLeg2.legRef?.legIndex)
+
+        // 500 - 22 - 22 - 22 - 22 = 412
+        assertEquals(412, transportPrefs.balanceFlow.first())
+
+        val history = transportPrefs.manualTripsFlow.first()
+        assertEquals(4, history.size)
+        assertEquals(ManualTripHistorySource.EVENING_COMMUTE, history[0].source)
+        assertEquals(1, history[0].legIndex)
+        assertEquals(ManualTripHistorySource.EVENING_COMMUTE, history[1].source)
+        assertEquals(0, history[1].legIndex)
+        assertEquals(ManualTripHistorySource.MORNING_COMMUTE, history[2].source)
+        assertEquals(1, history[2].legIndex)
+        assertEquals(ManualTripHistorySource.MORNING_COMMUTE, history[3].source)
+        assertEquals(0, history[3].legIndex)
+        history.forEach { entry ->
+            assertEquals(22, entry.amount)
+            assertEquals(DeductionDayKey.from(weekday), entry.serviceDateKey)
+        }
         assertTrue(transportPrefs.manualFirstDeductionsEnabledFlow.first())
     }
 
     @Test
-    fun manualCommuteDeduction_isIdempotentWithinSameDayAndPeriod() = runBlocking {
+    fun recordNextLeg_returnsAlreadyCompleteWhenAllEnabledLegsDeductedToday() = runBlocking {
         transportPrefs.forceSetBalance(500)
         val weekday = LocalDate.of(2026, 4, 27)
 
-        val first = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
-        val second = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
+        repeat(4) { transportPrefs.recordNextManualCommuteLegDeduction(weekday) }
+
+        val fifth = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+
+        assertFalse(fifth.didDeduct)
+        assertEquals(ManualCommuteLegDeductionOutcome.ALREADY_COMPLETE_TODAY, fifth.outcome)
+        assertEquals(412, transportPrefs.balanceFlow.first())
+        assertEquals(4, transportPrefs.manualTripsFlow.first().size)
+    }
+
+    @Test
+    fun recordNextLeg_skipsDisabledLegsCompletely() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        transportPrefs.saveFareSettings(
+            FareSettings(
+                morningTripLegs = listOf(
+                    TripLeg(fare = 22, isEnabled = false),
+                    TripLeg(fare = 22, isEnabled = true)
+                ),
+                eveningTripLegs = listOf(
+                    TripLeg(fare = 22, isEnabled = true),
+                    TripLeg(fare = 22, isEnabled = false)
+                )
+            )
+        )
+        val weekday = LocalDate.of(2026, 4, 27)
+
+        val first = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        val second = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        val third = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
 
         assertTrue(first.didDeduct)
-        assertFalse(second.didDeduct)
-        assertEquals(ManualCommuteDeductionOutcome.ALREADY_MANUALLY_DEDUCTED, second.outcome)
+        assertEquals(TripPeriod.MORNING, first.legRef?.period)
+        assertEquals(1, first.legRef?.legIndex)
+
+        assertTrue(second.didDeduct)
+        assertEquals(TripPeriod.EVENING, second.legRef?.period)
+        assertEquals(0, second.legRef?.legIndex)
+
+        assertFalse(third.didDeduct)
+        assertEquals(ManualCommuteLegDeductionOutcome.ALREADY_COMPLETE_TODAY, third.outcome)
+        // Only two enabled legs (R22 each) deducted: 500 - 44 = 456
         assertEquals(456, transportPrefs.balanceFlow.first())
-        assertEquals(1, transportPrefs.manualTripsFlow.first().size)
+        assertEquals(2, transportPrefs.manualTripsFlow.first().size)
     }
 
     @Test
-    fun manualCommuteDeduction_morningAndEveningAreIndependentGuards() = runBlocking {
+    fun recordNextLeg_returnsNoEnabledLegsWhenAllDisabledOrZeroFare() = runBlocking {
         transportPrefs.forceSetBalance(500)
-        val weekday = LocalDate.of(2026, 4, 27)
+        transportPrefs.saveFareSettings(
+            FareSettings(
+                morningTripLegs = listOf(TripLeg(fare = 0, isEnabled = true)),
+                eveningTripLegs = listOf(TripLeg(fare = 22, isEnabled = false))
+            )
+        )
 
-        val morning = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
-        val evening = transportPrefs.recordManualCommuteDeduction(TripPeriod.EVENING, weekday)
+        val result = transportPrefs.recordNextManualCommuteLegDeduction(LocalDate.of(2026, 4, 27))
 
-        assertTrue(morning.didDeduct)
-        assertTrue(evening.didDeduct)
-        assertEquals(412, transportPrefs.balanceFlow.first())
-        val history = transportPrefs.manualTripsFlow.first()
-        assertEquals(2, history.size)
-        assertEquals(ManualTripHistorySource.EVENING_COMMUTE, history[0].source)
-        assertEquals(ManualTripHistorySource.MORNING_COMMUTE, history[1].source)
+        assertFalse(result.didDeduct)
+        assertEquals(ManualCommuteLegDeductionOutcome.NO_ENABLED_LEGS, result.outcome)
+        assertEquals(500, transportPrefs.balanceFlow.first())
     }
 
     @Test
-    fun manualCommuteDeduction_blocksWhenLegacyAutomaticAlreadyRecordedToday() = runBlocking {
+    fun recordNextLeg_blocksWhenLegacyAutomaticAlreadyDeductedToday() = runBlocking {
         transportPrefs.forceSetBalance(500)
         val todayKey = DeductionDayKey.today()
         transportPrefs.saveLastDeductionDate(TripPeriod.MORNING, todayKey)
 
-        val result = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING)
+        val first = transportPrefs.recordNextManualCommuteLegDeduction()
 
-        assertFalse(result.didDeduct)
-        assertEquals(ManualCommuteDeductionOutcome.LEGACY_AUTOMATIC_ALREADY_DEDUCTED, result.outcome)
+        // Morning is legacy-locked, so the next leg jumps to evening leg 0.
+        assertTrue(first.didDeduct)
+        assertEquals(TripPeriod.EVENING, first.legRef?.period)
+        assertEquals(0, first.legRef?.legIndex)
+        assertEquals(478, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun recordNextLeg_blocksWhenLegacyPeriodLevelManualStateExistsToday() = runBlocking {
+        // Simulate upgrade from a pre-per-leg install where today's morning was
+        // deducted as a single R44 charge by the old period-level flow.
+        transportPrefs.forceSetBalance(456)
+        val today = LocalDate.now()
+        val todayKey = DeductionDayKey.from(today)
+        val legacyHistoryId = UUID.randomUUID().toString()
+        transportPrefs.seedLegacyMorningCommuteForTesting(
+            dayKey = todayKey,
+            amount = 44,
+            historyId = legacyHistoryId
+        )
+
+        val first = transportPrefs.recordNextManualCommuteLegDeduction(today)
+
+        // Morning is fully locked by legacy state; next leg is evening leg 0.
+        assertTrue(first.didDeduct)
+        assertEquals(TripPeriod.EVENING, first.legRef?.period)
+        assertEquals(0, first.legRef?.legIndex)
+        // 456 - 22 (one evening leg) = 434
+        assertEquals(434, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun recordNextLeg_progressPersistsAcrossNewPreferencesInstance() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.now()
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+
+        // Simulate app restart by creating a fresh preferences instance.
+        val reloaded = TransportPreferences(context)
+
+        val nextAfterRestart = reloaded.recordNextManualCommuteLegDeduction(weekday)
+
+        assertTrue(nextAfterRestart.didDeduct)
+        // The third call should advance to evening leg 0, not re-deduct a morning leg.
+        assertEquals(TripPeriod.EVENING, nextAfterRestart.legRef?.period)
+        assertEquals(0, nextAfterRestart.legRef?.legIndex)
+        assertEquals(434, reloaded.balanceFlow.first())
+        assertEquals(3, reloaded.manualTripsFlow.first().size)
+    }
+
+    @Test
+    fun reverseLatestLeg_refundsOnlyMostRecentLegAndAdvancesPointerBack() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.now()
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        // After 3 legs: 500 - 66 = 434, next would be evening leg 1.
+
+        val undo = transportPrefs.reverseLatestManualCommuteLegDeductionForToday(weekday)
+
+        assertTrue(undo.didReverse)
+        assertEquals(22, undo.amount)
+        assertEquals(TripPeriod.EVENING, undo.legRef?.period)
+        assertEquals(0, undo.legRef?.legIndex)
+        assertEquals(456, transportPrefs.balanceFlow.first())
+        assertEquals(2, transportPrefs.manualTripsFlow.first().size)
+
+        // After undo, the next leg should be the one that was just refunded.
+        val redo = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        assertTrue(redo.didDeduct)
+        assertEquals(TripPeriod.EVENING, redo.legRef?.period)
+        assertEquals(0, redo.legRef?.legIndex)
+    }
+
+    @Test
+    fun reverseLatestLeg_returnsNotDeductedTodayWhenNoProgressOrLegacyState() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val undo = transportPrefs.reverseLatestManualCommuteLegDeductionForToday()
+        assertFalse(undo.didReverse)
+        assertEquals(ManualCommuteLegReversalOutcome.NOT_DEDUCTED_TODAY, undo.outcome)
         assertEquals(500, transportPrefs.balanceFlow.first())
     }
 
     @Test
-    fun reverseManualCommuteDeduction_refundsRecordedAmountOnceAndAllowsManualRetry() = runBlocking {
+    fun reverseLatestLeg_fallsBackToLegacyPeriodStateWhenNoPerLegProgress() = runBlocking {
+        // Upgrade case: today's morning was deducted as a single legacy R44 charge.
+        transportPrefs.forceSetBalance(456)
+        val today = LocalDate.now()
+        val todayKey = DeductionDayKey.from(today)
+        val legacyHistoryId = UUID.randomUUID().toString()
+        transportPrefs.seedLegacyMorningCommuteForTesting(
+            dayKey = todayKey,
+            amount = 44,
+            historyId = legacyHistoryId
+        )
+
+        val undo = transportPrefs.reverseLatestManualCommuteLegDeductionForToday(today)
+
+        assertTrue(undo.didReverse)
+        assertEquals(44, undo.amount)
+        assertEquals(TripPeriod.MORNING, undo.legRef?.period)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+        // Legacy guard is cleared so per-leg deductions can now run for morning.
+        assertEquals("", transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.MORNING).first())
+    }
+
+    @Test
+    fun recordNextLeg_isAtomicPerMutationAndDoesNotDoubleCharge() = runBlocking {
         transportPrefs.forceSetBalance(500)
-        transportPrefs.saveFareSettings(
-            FareSettings(
-                morningTripLegs = listOf(TripLeg(fare = 30)),
-                eveningTripLegs = listOf(TripLeg(fare = 0))
-            )
-        )
+        val weekday = LocalDate.now()
 
-        val deduction = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING)
-        assertTrue(deduction.didDeduct)
-        assertEquals(470, transportPrefs.balanceFlow.first())
+        val first = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        val balanceAfterFirst = transportPrefs.balanceFlow.first()
 
-        transportPrefs.saveFareSettings(
-            FareSettings(
-                morningTripLegs = listOf(TripLeg(fare = 99)),
-                eveningTripLegs = listOf(TripLeg(fare = 0))
-            )
-        )
-
-        val reverse = transportPrefs.reverseManualCommuteDeductionForToday(TripPeriod.MORNING)
-        assertTrue(reverse.didReverse)
-        assertEquals(30, reverse.amount)
-        assertEquals(500, transportPrefs.balanceFlow.first())
-        assertTrue(transportPrefs.manualTripsFlow.first().isEmpty())
-
-        val secondReverse = transportPrefs.reverseManualCommuteDeductionForToday(TripPeriod.MORNING)
-        assertFalse(secondReverse.didReverse)
-        assertEquals(500, transportPrefs.balanceFlow.first())
-
-        val retry = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING)
-        assertTrue(retry.didDeduct)
-        assertEquals(99, retry.amount)
-        assertEquals(401, transportPrefs.balanceFlow.first())
+        assertTrue(first.didDeduct)
+        // Per-leg deduction must be the only balance write per call (R22, not R44).
+        assertEquals(478, balanceAfterFirst)
         assertEquals(1, transportPrefs.manualTripsFlow.first().size)
     }
 
     @Test
-    fun reverseManualHistoryEntry_refundsCommuteDeductionOnceAndClearsManualGuard() = runBlocking {
+    fun reverseManualHistoryEntry_refundsOnlyThatPerLegEntryAndKeepsOthers() = runBlocking {
         transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.now()
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday) // M leg 0
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday) // M leg 1
+        transportPrefs.recordNextManualCommuteLegDeduction(weekday) // E leg 0
 
-        val deduction = transportPrefs.recordManualCommuteDeduction(TripPeriod.EVENING)
-        assertTrue(deduction.didDeduct)
-        val historyEntry = transportPrefs.manualTripsFlow.first().single()
+        val history = transportPrefs.manualTripsFlow.first()
+        // Pick the middle (M leg 1) entry to reverse from Recent Trips.
+        val middle = history.first { it.source == ManualTripHistorySource.MORNING_COMMUTE && it.legIndex == 1 }
 
-        val reverse = transportPrefs.reverseManualHistoryEntry(historyEntry.id)
+        val reverse = transportPrefs.reverseManualHistoryEntry(middle.id)
 
         assertTrue(reverse.didReverse)
-        assertEquals(44, reverse.amount)
-        assertEquals(500, reverse.updatedBalance)
-        assertEquals(500, transportPrefs.balanceFlow.first())
-        assertTrue(transportPrefs.manualTripsFlow.first().isEmpty())
-        assertEquals("", transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.EVENING).first())
-        assertEquals(0, transportPrefs.manualCommuteDeductionAmountFlow(TripPeriod.EVENING).first())
+        assertEquals(22, reverse.amount)
+        assertEquals(456, transportPrefs.balanceFlow.first())
+        assertEquals(2, transportPrefs.manualTripsFlow.first().size)
 
-        val secondReverse = transportPrefs.reverseManualHistoryEntry(historyEntry.id)
-        assertFalse(secondReverse.didReverse)
-        assertEquals(500, secondReverse.updatedBalance)
-        assertEquals(500, transportPrefs.balanceFlow.first())
+        // The reversed slot is now the next leg again, since the progress entry was
+        // removed from today's list.
+        val redo = transportPrefs.recordNextManualCommuteLegDeduction(weekday)
+        assertTrue(redo.didDeduct)
+        assertEquals(TripPeriod.MORNING, redo.legRef?.period)
+        assertEquals(1, redo.legRef?.legIndex)
     }
 
     // ── Recurring deduction path ──────────────────────────────────────────────

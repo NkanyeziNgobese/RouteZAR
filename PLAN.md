@@ -12,7 +12,7 @@ When a task is completed, remove it from Pending and add a compressed two-line s
 Task IDs use `RZ-<TRACK>-<NNN>`, for example `RZ-CALENDAR-001`, `RZ-TRIPS-001`, `RZ-DEDUCTIONS-001`, and `RZ-DOCS-001`.
 
 ## Current Focus
-Future trip planning and non-workday trip rules.
+No active focus track. RZ-DEDUCTIONS-004 shipped per-leg manual commute deductions and the next-leg Home commute UI.
 
 ## Agent Steering Guide
 Codex is the default for implementation, Kotlin/Compose wiring, persistence changes, WorkManager logic, tests, and docs patches.
@@ -56,7 +56,210 @@ Use the best-fit regular model first. For RouteZAR planning, GPT-5.4 and Sonnet 
 
 ## Pending Tasks
 
-_No pending tasks. Add the next planned task here before implementation starts._
+### RZ-FORECAST-001 — Premium shortfall breakdown and forecast calendar view
+
+**Recommended agent:** Codex  
+**Recommended model:** GPT-5.4
+
+**Goal:** Redesign `ForecastScreen` with a premium numeric shortfall breakdown and a read-only calendar that visually marks exactly which days are counted in the projection. Remove all explanatory prose from the screen.
+
+---
+
+#### 1. New file — `Holidays.kt`
+
+Create `app/src/main/java/com/example/routezar/Holidays.kt`:
+
+```kotlin
+package com.example.routezar
+
+import java.time.LocalDate
+
+internal val LocalHolidays: Map<LocalDate, String> = mapOf(
+    LocalDate.of(2026, 1, 1)  to "New Year's Day",
+    LocalDate.of(2026, 3, 21) to "Human Rights Day",
+    LocalDate.of(2026, 4, 3)  to "Good Friday",
+    LocalDate.of(2026, 4, 6)  to "Family Day",
+    LocalDate.of(2026, 4, 27) to "Freedom Day",
+    LocalDate.of(2026, 5, 1)  to "Workers' Day",
+    LocalDate.of(2026, 6, 16) to "Youth Day",
+    LocalDate.of(2026, 8, 9)  to "National Women's Day",
+    LocalDate.of(2026, 9, 24) to "Heritage Day",
+    LocalDate.of(2026, 12, 16) to "Day of Reconciliation",
+    LocalDate.of(2026, 12, 25) to "Christmas Day",
+    LocalDate.of(2026, 12, 26) to "Day of Goodwill"
+)
+```
+
+In `CalendarScreen.kt`, delete the private `LocalHolidays` declaration and replace every reference with the package-level `LocalHolidays` from `Holidays.kt`. No other changes to `CalendarScreen.kt`.
+
+---
+
+#### 2. `Forecasting.kt` — add `workdayDates` to `ForecastResult`
+
+Add `workdayDates: List<java.time.LocalDate>` as the last field of `ForecastResult`. Default-value it to `emptyList()` so existing call sites that name other fields compile without change.
+
+Inside `calculateForecast(...)`, collect the dates while counting workdays. Replace the existing call to `countRemainingWorkdays(normalizedToday, observedPayday)` with an inline collection:
+
+```kotlin
+val workdayDates = mutableListOf<java.time.LocalDate>()
+val cursor = normalizedToday.atStartOfDay()
+while (cursor.before(observedPayday)) {
+    if (cursor.isWeekday()) {
+        workdayDates.add(
+            cursor.toInstant()
+                .atZone(java.time.ZoneId.systemDefault())
+                .toLocalDate()
+        )
+    }
+    cursor.add(java.util.Calendar.DAY_OF_MONTH, 1)
+}
+val remainingWorkdays = workdayDates.size
+```
+
+Pass `workdayDates = workdayDates` into the `ForecastResult(...)` constructor. Remove the now-unused standalone call to `countRemainingWorkdays(...)` in `calculateForecast` — the function itself stays for direct tests in `ForecastingTest.kt`.
+
+`Forecasting.kt` must remain free of Android or Compose imports. `java.time` is pure JVM and is allowed.
+
+---
+
+#### 3. `ForecastScreen.kt` — minimal shortfall breakdown card
+
+Replace the entire `ForecastCard` composable. New signature:
+
+```kotlin
+@Composable
+fun ForecastCard(forecast: ForecastResult, balance: Int, fareSettings: FareSettings)
+```
+
+The card is intentionally minimal. Its only job is to show how the projected cost is derived and whether the balance covers it.
+
+**Layout — top to bottom:**
+
+1. **Payday anchor row** — `ForecastDetailRow("Next payday", PaydayForecasting.formatForecastDate(forecast.observedPayday))`. Small, muted label weight — this is context, not the main content.
+
+2. `HorizontalDivider` with `Modifier.padding(vertical = 12.dp)`.
+
+3. **Equation row** — a single row on one line showing how the projected cost is computed:
+
+   ```text
+   [N days]  ×  [R daily]  =  [R projected]
+   ```
+
+   Render as three `Text` nodes in a `Row(horizontalArrangement = Arrangement.SpaceBetween)`:
+   - Left: `"${forecast.remainingWorkdays} days"`, `bodyMedium`, `Color.Gray`
+   - Center: `"× ${formatBalance(fareSettings.normalized().totalDailyDeduction)}"`, `bodyMedium`, `Color.Gray`
+   - Right: `formatBalance(forecast.projectedCommuteCost)`, `titleMedium`, `FontWeight.SemiBold`, `RouteZarBlack`
+
+4. `Spacer(modifier = Modifier.height(16.dp))`
+
+5. **Result row** — prominent, full-width, color-coded:
+   - Sufficient: `"You're covered"` label left, `"+ ${formatBalance(balance - forecast.projectedCommuteCost)}"` right — `titleMedium`, `FontWeight.Bold`, `RouteZarGreen`.
+   - Shortfall: `"Shortfall"` label left, `formatBalance(forecast.shortfallAmount)` right — `titleMedium`, `FontWeight.Bold`, `MaterialTheme.colorScheme.error`.
+
+6. If `!forecast.isBalanceSufficient && forecast.runOutDate != null`: a `Text` below the result row — `"Runs out ${PaydayForecasting.formatForecastDate(forecast.runOutDate)}"`, `bodySmall`, error color.
+
+No `ForecastDetailRow` helper needed for anything except the payday anchor. No explanatory prose.
+
+---
+
+#### 4. `ForecastScreen.kt` — forecast calendar section
+
+Add a new composable:
+
+```kotlin
+@Composable
+private fun ForecastCalendarSection(
+    workdayDates: Set<java.time.LocalDate>,
+    observedPayday: java.time.LocalDate
+)
+```
+
+**Section title:** `"Counted workdays"` — `titleSmall`, `FontWeight.Bold`, `RouteZarBlack`. No subtitle or explanation text.
+
+**Calendar grids:** Determine the set of `YearMonth` values that overlap the window `[LocalDate.now(), observedPayday]` inclusive. For each `YearMonth` in chronological order, render:
+
+1. A centered month header: `YearMonth` formatted as `"MMMM yyyy"`, `titleMedium`, `FontWeight.Bold`, `RouteZarBlack`.
+2. A read-only 7-column Mon–Sun grid using the same row/cell layout as `CalendarGrid` in `CalendarScreen.kt` (same `aspectRatio(1f)`, `padding(2.dp)`, `RoundedCornerShape(8.dp)` cells). No `clickable` modifier on any cell.
+
+**Cell coloring rules** (evaluated in priority order):
+
+| Condition | Background | Text color | Text weight |
+| --- | --- | --- | --- |
+| `date == observedPayday` | `RouteZarGreen` | `Color.White` | `Bold` |
+| `date in workdayDates` (and not payday) | `Color(0xFFE0F2F1)` | `RouteZarGreen` | `SemiBold` |
+| `date in LocalHolidays` | `Color(0xFFFFEBEE)` | `Color(0xFFC62828)` | Normal |
+| Weekend | `Color(0xFFF3F4F6)` | `Color.Gray` | Normal |
+| All other days | `Color(0xFFF3F4F6)` | `Color.LightGray` | Normal |
+
+**Today overlay:** If `date == LocalDate.now()`, add `Modifier.border(2.dp, RouteZarOrange, RoundedCornerShape(8.dp))` on top of whatever background the cell already has.
+
+**Empty leading/trailing cells:** Render as `Box(modifier = Modifier.weight(1f))` with no background — same as `CalendarGrid`.
+
+No legend. No navigation arrows. Scroll only.
+
+---
+
+#### 5. `ForecastScreen.kt` — updated call site
+
+In `ForecastScreen`, read `fareSettings` from `transportPrefs.fareSettingsFlow` (already collected). Convert `forecast.observedPayday` to `LocalDate` for the calendar section. Replace the existing body with:
+
+```kotlin
+ForecastCard(forecast = forecast, balance = balance, fareSettings = fareSettings)
+Spacer(modifier = Modifier.height(24.dp))
+val observedPaydayLocal = forecast.observedPayday
+    .toInstant()
+    .atZone(java.time.ZoneId.systemDefault())
+    .toLocalDate()
+ForecastCalendarSection(
+    workdayDates = forecast.workdayDates.toHashSet(),
+    observedPayday = observedPaydayLocal
+)
+```
+
+Delete the "About Payday Forecast" `Text` block entirely.
+
+---
+
+#### 6. `ForecastingTest.kt` — new tests
+
+Add these two tests to `ForecastingTest`:
+
+```kotlin
+@Test
+fun calculateForecast_workdayDatesCountMatchesRemainingWorkdays() {
+    val forecast = PaydayForecasting.calculateForecast(
+        balance = 2000,
+        fareSettings = FareSettings.default(),
+        today = calendarOf(2026, 4, 27)
+    )
+    assertEquals(forecast.remainingWorkdays, forecast.workdayDates.size)
+}
+
+@Test
+fun calculateForecast_workdayDatesContainNoWeekends() {
+    val forecast = PaydayForecasting.calculateForecast(
+        balance = 2000,
+        fareSettings = FareSettings.default(),
+        today = calendarOf(2026, 4, 27)
+    )
+    val weekendDays = setOf(
+        java.time.DayOfWeek.SATURDAY,
+        java.time.DayOfWeek.SUNDAY
+    )
+    assertTrue(forecast.workdayDates.none { it.dayOfWeek in weekendDays })
+}
+```
+
+---
+
+#### Constraints
+
+- No explanatory or tutorial prose anywhere on the screen after this change.
+- No click handlers, navigation arrows, or interactivity on the forecast calendar cells.
+- No changes to any balance mutation path, DataStore key, or WorkManager behavior.
+- `Forecasting.kt` must remain pure JVM — no Android or Compose imports.
+- Forecasting does not yet account for holidays or unavailable days (existing `ARCHITECTURE.md` limitation). Do not add that scope here.
+- Update `ARCHITECTURE.md` Forecasting Model section to note that `ForecastResult` now carries `workdayDates`. Update `CONTEXT.md` Shipped Scope to record this change. Move this task to `DONE_TASKS.md` when complete.
 
 ---
 
