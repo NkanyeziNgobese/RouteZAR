@@ -1,13 +1,71 @@
 # Agent Workflow & Rules for RouteZAR
 
-This document defines the operational workflow for all AI agents and contributors working on the RouteZAR repository. 
+This document defines the operating workflow for AI agents and contributors working on RouteZAR.
 
-**CRITICAL RULE: Nothing should be implemented if it is not on the plan.**
+**Critical rule: nothing should be implemented if it is not in `PLAN.md`.**
 
-## Workflow Instructions
+## Documentation Model
+RouteZAR is a single-app Android repository, not a multi-app workspace. The root docs are therefore both repo-level and app-local docs:
 
-1. **Consult the Plan**: Before undertaking any implementation work, you **MUST** review `PLAN.md`. `PLAN.md` is the single source of truth for all current and future tasks.
-2. **No Silent Implementations**: Do not silently implement out-of-plan work. If the user requests a feature, bugfix, or change that is *not* currently listed in `PLAN.md`, you must first add it to `PLAN.md` before writing any code.
-3. **Keep it Practical**: Maintain a lightweight and practical approach to your work. Always be implementation-aware and respect existing local structures.
-4. **Update the Plan**: When you complete a task from `PLAN.md`, update its status to reflect the completed work. Ensure partial implementations are honestly documented and not claimed as fully finished.
-5. **Summarize Work Concisely**: After completing your task, provide a concise summary of the files changed, what was implemented, any relevant notes, and the next recommended steps.
+- `PLAN.md` - pending implementation tasks only
+- `DONE_TASKS.md` - compressed completed-task history
+- `CONTEXT.md` - current product state and durable handoff
+- `ARCHITECTURE.md` - screen ownership, persistence, automation, models, and boundaries
+- `BUGS.md` - prior bug patterns, root causes, and fix patterns
+- `CLAUDE.md` / `GEMINI.md` - agent-specific entry reminders that defer to this file
+
+## Read-Before-Work Rules
+Before meaningful work, read:
+
+- `AGENTS.md`
+- `CONTEXT.md`
+- `PLAN.md`
+
+For structural, persistence, scheduling, routing, model, or balance-related work, also read:
+
+- `ARCHITECTURE.md`
+
+For bug fixes or debugging, also read:
+
+- `BUGS.md`
+
+For completed-task history or to avoid repeating already-finished work, read:
+
+- `DONE_TASKS.md`
+
+## Planning Rules
+- `PLAN.md` is the single source of truth for active work.
+- Every implementation task must exist in `PLAN.md` before implementation starts.
+- If a requested feature, bugfix, refactor, or docs change is not in `PLAN.md`, add it to Pending first.
+- Parking Lot items are not active. Promote them into Pending before implementation.
+- Do not silently implement out-of-plan work, even if it seems small.
+
+## Completion Rules
+When a task is completed:
+
+- Remove it from Pending in `PLAN.md`.
+- Add a compressed two-line summary to `DONE_TASKS.md`.
+- Update `CONTEXT.md` when product state or handoff context changes.
+- Update `ARCHITECTURE.md` when screen ownership, persistence, WorkManager behavior, navigation, model shape, or balance boundaries change.
+- Update `BUGS.md` when a recurring or high-impact bug is fixed.
+- Summarize changed files, implemented behavior, verification, and next recommended steps.
+
+## RouteZAR Engineering Guardrails
+- `TransportPreferences.kt` is the persistence boundary for transport state.
+- DataStore `transport_prefs` is the authoritative local store.
+- Startup code must never write balance unconditionally.
+- Balance mutations must remain atomic inside one `DataStore.edit` call.
+- Approved balance mutation paths are `adjustBalance`, `recordManualTrip`, `reverseManualTrip`, `applyRecurringDeductionIfEligible`, `revertRecurringDeductionsForToday`, and internal guarded `forceSetBalance` for tests/migrations only.
+- WorkManager deductions are best-effort periodic jobs, not exact alarms.
+- Morning and evening automatic deductions must stay independently idempotent by date.
+- Manual trips and automatic work deductions are separate concepts.
+
+## Verification
+Prefer the narrowest verification that proves the task:
+
+```powershell
+.\gradlew.bat test
+.\gradlew.bat connectedAndroidTest
+```
+
+Use `connectedAndroidTest` for DataStore, WorkManager, and Android-runtime behavior. Compose UI changes should also receive a manual Android smoke test when feasible.
