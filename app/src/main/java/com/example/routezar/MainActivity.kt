@@ -71,11 +71,11 @@ class MainActivity : ComponentActivity() {
             // Any unconditional balance write here will silently reset the user's real balance.
             // Use TransportPreferences.forceSetBalance only in tests or one-time migrations,
             // and always guard it behind an explicit condition, never at startup unconditionally.
-            prefs.migrateLegacySkipTodayIfNeeded()
+            prefs.migrateManualFirstDeductionsIfNeeded()
         }
 
-        // Schedule best-effort background deduction jobs and refresh their latest spec.
-        WorkScheduler.scheduleDeductions(this)
+        // Manual-first mode: cancel any unique periodic deduction work left by older installs.
+        WorkScheduler.cancelDeductions(this)
 
         enableEdgeToEdge()
 
@@ -165,13 +165,39 @@ fun RouteZARHomeScreen(
 
     val balance by transportPrefs.balanceFlow.collectAsState(initial = 0)
     val fareSettings by transportPrefs.fareSettingsFlow.collectAsState(initial = FareSettings())
+    val manualMorningDate by transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
+    val manualEveningDate by transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
+    val manualMorningAmount by transportPrefs.manualCommuteDeductionAmountFlow(TripPeriod.MORNING).collectAsState(initial = 0)
+    val manualEveningAmount by transportPrefs.manualCommuteDeductionAmountFlow(TripPeriod.EVENING).collectAsState(initial = 0)
+    val legacyMorningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
+    val legacyEveningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
 
     var showTopUpDialog by remember { mutableStateOf(false) }
     var showAddTripDialog by remember { mutableStateOf(false) }
+    var commuteActionMessage by remember { mutableStateOf<String?>(null) }
 
     val forecast = PaydayForecasting.calculateForecast(
         balance = balance,
         fareSettings = fareSettings
+    )
+    val todayKey = DeductionDayKey.today()
+    val commuteStates = listOf(
+        HomeCommutePeriodState(
+            period = TripPeriod.MORNING,
+            configuredAmount = fareSettings.totalFor(TripPeriod.MORNING),
+            manualDeductionDate = manualMorningDate,
+            manualDeductionAmount = manualMorningAmount,
+            legacyDeductionDate = legacyMorningDate,
+            todayKey = todayKey
+        ),
+        HomeCommutePeriodState(
+            period = TripPeriod.EVENING,
+            configuredAmount = fareSettings.totalFor(TripPeriod.EVENING),
+            manualDeductionDate = manualEveningDate,
+            manualDeductionAmount = manualEveningAmount,
+            legacyDeductionDate = legacyEveningDate,
+            todayKey = todayKey
+        )
     )
 
     Column(
@@ -280,6 +306,25 @@ fun RouteZARHomeScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
+        ManualCommuteControlsCard(
+            states = commuteStates,
+            lastActionMessage = commuteActionMessage,
+            onDeduct = { period ->
+                scope.launch {
+                    val result = transportPrefs.recordManualCommuteDeduction(period)
+                    commuteActionMessage = result.toHomeMessage()
+                }
+            },
+            onUndo = { period ->
+                scope.launch {
+                    val result = transportPrefs.reverseManualCommuteDeductionForToday(period)
+                    commuteActionMessage = result.toHomeMessage()
+                }
+            }
+        )
+
+        Spacer(modifier = Modifier.height(24.dp))
+
         // Forecasting logic
         ForecastSummaryView(
             forecast = forecast,
@@ -376,6 +421,161 @@ private fun ForecastSummaryView(
             }
         }
     }
+}
+
+private data class HomeCommutePeriodState(
+    val period: TripPeriod,
+    val configuredAmount: Int,
+    val manualDeductionDate: String,
+    val manualDeductionAmount: Int,
+    val legacyDeductionDate: String,
+    val todayKey: String
+) {
+    val isManuallyDeductedToday: Boolean
+        get() = manualDeductionDate == todayKey
+
+    val hasLegacyDeductionToday: Boolean
+        get() = legacyDeductionDate == todayKey
+
+    val canDeduct: Boolean
+        get() = configuredAmount > 0 && !isManuallyDeductedToday && !hasLegacyDeductionToday
+
+    val statusText: String
+        get() = when {
+            isManuallyDeductedToday -> "Deducted today"
+            hasLegacyDeductionToday -> "Already deducted today"
+            configuredAmount <= 0 -> "No fare configured"
+            else -> "Ready"
+        }
+
+    val amountText: String
+        get() = if (isManuallyDeductedToday && manualDeductionAmount > 0) {
+            formatBalance(manualDeductionAmount)
+        } else {
+            formatBalance(configuredAmount)
+        }
+}
+
+@Composable
+private fun ManualCommuteControlsCard(
+    states: List<HomeCommutePeriodState>,
+    lastActionMessage: String?,
+    onDeduct: (TripPeriod) -> Unit,
+    onUndo: (TripPeriod) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, RouteZarCardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth()
+        ) {
+            Text(
+                text = "Today's Commute",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = RouteZarBlack
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            states.forEachIndexed { index, state ->
+                CommuteDeductionRow(
+                    state = state,
+                    onDeduct = { onDeduct(state.period) },
+                    onUndo = { onUndo(state.period) }
+                )
+                if (index != states.lastIndex) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+
+            lastActionMessage?.let { message ->
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RouteZarGreen,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommuteDeductionRow(
+    state: HomeCommutePeriodState,
+    onDeduct: () -> Unit,
+    onUndo: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = state.period.homeDisplayName(),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = RouteZarBlack
+            )
+            Text(
+                text = "${state.amountText} - ${state.statusText}",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.Gray
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        if (state.isManuallyDeductedToday) {
+            OutlinedButton(
+                onClick = onUndo,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Undo")
+            }
+        } else {
+            Button(
+                onClick = onDeduct,
+                enabled = state.canDeduct,
+                colors = ButtonDefaults.buttonColors(containerColor = RouteZarOrange),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Deduct")
+            }
+        }
+    }
+}
+
+private fun ManualCommuteDeductionResult.toHomeMessage(): String = when (outcome) {
+    ManualCommuteDeductionOutcome.DEDUCTED ->
+        "${period.homeDisplayName()} deducted: ${formatBalance(amount)}."
+    ManualCommuteDeductionOutcome.ALREADY_MANUALLY_DEDUCTED ->
+        "${period.homeDisplayName()} was already deducted today."
+    ManualCommuteDeductionOutcome.LEGACY_AUTOMATIC_ALREADY_DEDUCTED ->
+        "${period.homeDisplayName()} already has a deduction recorded today."
+    ManualCommuteDeductionOutcome.NO_CONFIGURED_FARE ->
+        "${period.homeDisplayName()} has no fare configured."
+}
+
+private fun ManualCommuteReversalResult.toHomeMessage(): String = when (outcome) {
+    ManualCommuteReversalOutcome.REVERSED ->
+        "${period.homeDisplayName()} restored: ${formatBalance(amount)}."
+    ManualCommuteReversalOutcome.NOT_DEDUCTED_TODAY ->
+        "${period.homeDisplayName()} has no manual deduction to undo today."
+}
+
+private fun TripPeriod.homeDisplayName(): String = when (this) {
+    TripPeriod.MORNING -> "Morning"
+    TripPeriod.EVENING -> "Evening"
 }
 
 @Composable

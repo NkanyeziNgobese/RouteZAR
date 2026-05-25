@@ -47,6 +47,18 @@ class TransportPreferencesTest {
         assertEquals(750, transportPrefs.balanceFlow.first())
     }
 
+    @Test
+    fun migrateManualFirstDeductions_enablesManualModeAndDoesNotAffectBalance() = runBlocking {
+        transportPrefs.forceSetBalance(750)
+        transportPrefs.saveSkipToday(true)
+
+        transportPrefs.migrateManualFirstDeductionsIfNeeded()
+
+        assertEquals(750, transportPrefs.balanceFlow.first())
+        assertTrue(transportPrefs.manualFirstDeductionsEnabledFlow.first())
+        assertFalse(transportPrefs.skipTodayFlow.first())
+    }
+
     // ── adjustBalance (top-up path) ───────────────────────────────────────────
 
     @Test
@@ -100,6 +112,101 @@ class TransportPreferencesTest {
         val balanceAfterReverse = transportPrefs.reverseManualTrip(tripId)
         assertEquals(500, balanceAfterReverse)
         assertTrue(transportPrefs.manualTripsFlow.first().isEmpty())
+    }
+
+    @Test
+    fun manualCommuteDeduction_subtractsConfiguredPeriodFareAndPersistsDate() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.of(2026, 4, 27)
+
+        val result = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
+
+        assertTrue(result.didDeduct)
+        assertEquals(44, result.amount)
+        assertEquals(456, result.updatedBalance)
+        assertEquals(456, transportPrefs.balanceFlow.first())
+        assertEquals(
+            DeductionDayKey.from(weekday),
+            transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.MORNING).first()
+        )
+        assertEquals(44, transportPrefs.manualCommuteDeductionAmountFlow(TripPeriod.MORNING).first())
+        assertTrue(transportPrefs.manualFirstDeductionsEnabledFlow.first())
+    }
+
+    @Test
+    fun manualCommuteDeduction_isIdempotentWithinSameDayAndPeriod() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.of(2026, 4, 27)
+
+        val first = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
+        val second = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
+
+        assertTrue(first.didDeduct)
+        assertFalse(second.didDeduct)
+        assertEquals(ManualCommuteDeductionOutcome.ALREADY_MANUALLY_DEDUCTED, second.outcome)
+        assertEquals(456, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun manualCommuteDeduction_morningAndEveningAreIndependentGuards() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.of(2026, 4, 27)
+
+        val morning = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING, weekday)
+        val evening = transportPrefs.recordManualCommuteDeduction(TripPeriod.EVENING, weekday)
+
+        assertTrue(morning.didDeduct)
+        assertTrue(evening.didDeduct)
+        assertEquals(412, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun manualCommuteDeduction_blocksWhenLegacyAutomaticAlreadyRecordedToday() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val todayKey = DeductionDayKey.today()
+        transportPrefs.saveLastDeductionDate(TripPeriod.MORNING, todayKey)
+
+        val result = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING)
+
+        assertFalse(result.didDeduct)
+        assertEquals(ManualCommuteDeductionOutcome.LEGACY_AUTOMATIC_ALREADY_DEDUCTED, result.outcome)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun reverseManualCommuteDeduction_refundsRecordedAmountOnceAndAllowsManualRetry() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        transportPrefs.saveFareSettings(
+            FareSettings(
+                morningTripLegs = listOf(TripLeg(fare = 30)),
+                eveningTripLegs = listOf(TripLeg(fare = 0))
+            )
+        )
+
+        val deduction = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING)
+        assertTrue(deduction.didDeduct)
+        assertEquals(470, transportPrefs.balanceFlow.first())
+
+        transportPrefs.saveFareSettings(
+            FareSettings(
+                morningTripLegs = listOf(TripLeg(fare = 99)),
+                eveningTripLegs = listOf(TripLeg(fare = 0))
+            )
+        )
+
+        val reverse = transportPrefs.reverseManualCommuteDeductionForToday(TripPeriod.MORNING)
+        assertTrue(reverse.didReverse)
+        assertEquals(30, reverse.amount)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+
+        val secondReverse = transportPrefs.reverseManualCommuteDeductionForToday(TripPeriod.MORNING)
+        assertFalse(secondReverse.didReverse)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+
+        val retry = transportPrefs.recordManualCommuteDeduction(TripPeriod.MORNING)
+        assertTrue(retry.didDeduct)
+        assertEquals(99, retry.amount)
+        assertEquals(401, transportPrefs.balanceFlow.first())
     }
 
     // ── Recurring deduction path ──────────────────────────────────────────────
@@ -184,6 +291,18 @@ class TransportPreferencesTest {
         )
         val weekday = LocalDate.of(2026, 4, 27)
         val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, weekday)
+        assertFalse(didDeduct)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+    }
+
+    @Test
+    fun recurringDeduction_noOpsWhenManualFirstModeEnabled() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        transportPrefs.migrateManualFirstDeductionsIfNeeded()
+        val weekday = LocalDate.of(2026, 4, 27)
+
+        val didDeduct = transportPrefs.applyRecurringDeductionIfEligible(TripPeriod.MORNING, weekday)
+
         assertFalse(didDeduct)
         assertEquals(500, transportPrefs.balanceFlow.first())
     }

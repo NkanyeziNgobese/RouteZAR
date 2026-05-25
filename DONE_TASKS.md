@@ -6,6 +6,21 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-DEDUCTIONS-003 - Manual-first commute deductions. Replaced background Morning/Evening deductions with explicit Home controls, same-day manual period guards, exact same-day undo, and stale WorkManager cancellation/no-op containment.
+  Scope: Added manual-first DataStore keys and tests; Settings now shows manual commute messaging, Diagnostics shows manual/legacy guard state, and docs describe the new balance mutation boundary.
+
+- RZ-DOCS-005 - Mark GPT-5.5 as premium in RouteZAR docs. Updated the RouteZAR routing guidance to treat GPT-5.5 as a premium model relative to GPT-5.4 and Sonnet 4.6 using current official OpenAI pricing.
+  Scope: Documentation only. GPT-5.4 and Sonnet 4.6 remain the regular-cost defaults, while GPT-5.5 now requires explicit premium-tier justification in planning.
+
+- RZ-DOCS-004 - Refresh model routing for current Claude pricing. Updated RouteZAR docs to treat Claude Sonnet 4.6 and GPT-5.4 as peer regular-cost planning choices, while keeping Opus as a premium specialist option.
+  Scope: Documentation only. The routing guide now prefers task-fit over an assumed large Claude-vs-Codex cost gap and keeps higher-tier Opus use explicitly justified.
+
+- RZ-DOCS-003 - Enforce one-model-per-task planning. Updated RouteZAR workflow docs so each pending task must specify exactly one recommended agent and one recommended model.
+  Scope: Documentation only. If a task would need a second model for review, polish, or follow-up analysis, that work must now be split into a separate task before execution.
+
+- RZ-DOCS-002 - Agent and model routing plan. Added Gemini in Android Studio to the RouteZAR agent steering guide and documented cost-aware model routing for Codex GPT-5.4/GPT-5.5 plus Claude Sonnet 4.6/Opus 4.7.
+  Scope: Planning documentation only. GPT-5.4 and Sonnet 4.6 are the regular defaults; GPT-5.5 and Opus 4.7 are reserved for high-risk persistence, balance, deduction, migration, or architecture decisions.
+
 - RZ-DOCS-001 - Align RouteZAR docs workflow. Created the root-level RouteZAR documentation set (`CONTEXT.md`, `ARCHITECTURE.md`, `DONE_TASKS.md`, `BUGS.md`, `CLAUDE.md`, `GEMINI.md`) and rewrote `PLAN.md` into the Pending/Done/Parking Lot workflow used by the other apps.
   Scope: Documentation only. RouteZAR is a single-app Android repo, so root docs now serve as the app-local source of truth; no Kotlin, Gradle, DataStore, WorkManager, or UI behavior changed.
 

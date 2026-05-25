@@ -39,6 +39,12 @@ For completed-task history or to avoid repeating already-finished work, read:
 - If a requested feature, bugfix, refactor, or docs change is not in `PLAN.md`, add it to Pending first.
 - Parking Lot items are not active. Promote them into Pending before implementation.
 - Do not silently implement out-of-plan work, even if it seems small.
+- Each pending task must name exactly one recommended agent and exactly one recommended model.
+- If implementation, review, polish, or follow-up analysis would require a second model, split that work into a separate task with its own task ID before doing it.
+- Do not assign supporting agents or supporting models to the same task.
+- For RouteZAR planning purposes, treat Claude Sonnet 4.6 and GPT-5.4 as regular-cost peer options unless a newer explicit pricing update is documented.
+- Treat GPT-5.5 as a premium model relative to GPT-5.4 and Sonnet 4.6; use it only when the task risk or complexity justifies the higher spend.
+- Treat Opus-class assignments as premium choices that need stronger task justification than Sonnet or GPT-5.4.
 
 ## Completion Rules
 When a task is completed:
@@ -55,10 +61,10 @@ When a task is completed:
 - DataStore `transport_prefs` is the authoritative local store.
 - Startup code must never write balance unconditionally.
 - Balance mutations must remain atomic inside one `DataStore.edit` call.
-- Approved balance mutation paths are `adjustBalance`, `recordManualTrip`, `reverseManualTrip`, `applyRecurringDeductionIfEligible`, `revertRecurringDeductionsForToday`, and internal guarded `forceSetBalance` for tests/migrations only.
-- WorkManager deductions are best-effort periodic jobs, not exact alarms.
-- Morning and evening automatic deductions must stay independently idempotent by date.
-- Manual trips and automatic work deductions are separate concepts.
+- Approved balance mutation paths are `adjustBalance`, `recordManualTrip`, `reverseManualTrip`, `recordManualCommuteDeduction`, `reverseManualCommuteDeductionForToday`, legacy compatibility `applyRecurringDeductionIfEligible`, legacy compatibility `revertRecurringDeductionsForToday`, and internal guarded `forceSetBalance` for tests/migrations only.
+- WorkManager must not deduct balance; it remains only for cancelling/no-oping legacy automatic deduction work.
+- Morning and evening manual commute deductions must stay independently idempotent by date.
+- Manual trips and manual commute deductions are separate concepts until a planned history-model task combines their visibility.
 
 ## Verification
 Prefer the narrowest verification that proves the task:

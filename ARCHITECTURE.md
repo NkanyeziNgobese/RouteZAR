@@ -15,7 +15,7 @@ This file is the live architecture map for RouteZAR internals.
 - Main activity: `app/src/main/java/com/example/routezar/MainActivity.kt`
 - UI toolkit: Jetpack Compose with Material 3
 - Persistence: AndroidX DataStore Preferences
-- Background automation: AndroidX WorkManager
+- Background automation: AndroidX WorkManager remains only to cancel/no-op legacy deduction work
 - Tests:
   - JVM unit tests under `app/src/test/java/com/example/routezar/`
   - Instrumented tests under `app/src/androidTest/java/com/example/routezar/`
@@ -47,17 +47,17 @@ This is intentionally lightweight. If screen count or back-stack requirements gr
 - `MainActivity.kt`
   - app startup
   - edge-to-edge setup
-  - WorkManager scheduling call
+  - cancellation of legacy automatic deduction WorkManager jobs
   - in-memory screen switching
   - `RouteZARTheme`
   - Home screen
   - Top Up dialog
   - immediate Add Trip dialog
+  - same-day manual Morning/Evening commute deduction controls
 - `SettingsScreen.kt`
   - fare settings editor
-  - skip-today control
-  - automatic deduction recovery UI
-  - diagnostics entry point
+  - manual commute note
+  - commute status entry point
 - `RecentTripsScreen.kt`
   - manual-trip list
   - manual-trip reversal confirmation
@@ -68,7 +68,7 @@ This is intentionally lightweight. If screen count or back-stack requirements gr
   - static 2026 holiday view
   - current read-only workday/holiday/weekend visualization
 - `DiagnosticsScreen.kt`
-  - read-only automation and fare status
+  - read-only manual commute status, legacy automatic guards, and fare totals
 
 ## Persistence Model
 The canonical DataStore is:
@@ -81,14 +81,19 @@ preferencesDataStore(name = "transport_prefs")
 
 Current preference keys:
 - `balance`
-- legacy `skip_today`
-- `skip_deduction_date`
-- `last_morning_date`
-- `last_evening_date`
-- `last_morning_amount`
-- `last_evening_amount`
-- `reverted_morning_date`
-- `reverted_evening_date`
+- legacy `skip_today` (cleared by manual-first migration)
+- legacy `skip_deduction_date` (cleared by manual-first migration)
+- legacy `last_morning_date`
+- legacy `last_evening_date`
+- legacy `last_morning_amount`
+- legacy `last_evening_amount`
+- legacy `reverted_morning_date`
+- legacy `reverted_evening_date`
+- `manual_first_deductions_enabled`
+- `manual_morning_date`
+- `manual_evening_date`
+- `manual_morning_amount`
+- `manual_evening_amount`
 - `fare_settings_json`
 - `manual_trips_json`
 
@@ -101,8 +106,10 @@ Approved balance mutation paths:
 - `adjustBalance(amountDelta)` for top-ups and relative adjustments
 - `recordManualTrip(trip)` for manual trip deduction plus trip-log insert
 - `reverseManualTrip(tripId)` for manual trip refund plus trip-log removal
-- `applyRecurringDeductionIfEligible(type, date)` for automatic morning/evening deductions
-- `revertRecurringDeductionsForToday(periods)` for Settings recovery
+- `recordManualCommuteDeduction(type, date)` for explicit same-day Morning/Evening commute deductions
+- `reverseManualCommuteDeductionForToday(type)` for same-day manual commute correction
+- `applyRecurringDeductionIfEligible(type, date)` for legacy compatibility only; production manual-first mode no-ops this path
+- `revertRecurringDeductionsForToday(periods)` for legacy automatic recovery compatibility only
 - `forceSetBalance(balance)` for tests and explicitly guarded one-time migrations only
 
 Invariants:
@@ -110,6 +117,7 @@ Invariants:
 - Every balance mutation must happen inside one `DataStore.edit` transaction.
 - `forceSetBalance(...)` must remain internal and should not be used by production UI flows.
 - New balance-affecting features must add tests around both the returned value and persisted value.
+- Manual commute deduction and reversal both set `manual_first_deductions_enabled = true` and mutate balance atomically in one DataStore edit.
 
 ## Fare Settings Model
 `FareSettings.kt` defines:
@@ -134,52 +142,23 @@ Manual trip persistence is currently a JSON array under `manual_trips_json`. `re
 
 Current limitation: manual trips only store `timestampMillis`; there is no separate planned-trip date yet. `RZ-TRIPS-001` should change this deliberately if future-date trips are implemented.
 
-## Automatic Deduction Model
-Work scheduling:
-- `WorkScheduler.scheduleDeductions(context)` enqueues unique periodic work named `MorningDeduction` and `EveningDeduction`.
-- Morning work targets roughly 08:00.
-- Evening work targets roughly 18:00.
-- WorkManager timing is best-effort with a small flex window, not exact alarm delivery.
+## Manual Commute Deduction Model
+RouteZAR no longer schedules background commute deductions. App startup calls `WorkScheduler.cancelDeductions(context)` to cancel unique work named `MorningDeduction` and `EveningDeduction`, then runs `migrateManualFirstDeductionsIfNeeded()` to enable manual-first mode without touching balance.
 
-Worker behavior:
-- `DeductionWorker` reads input `deduction_type`.
-- Unknown deduction type exits successfully.
-- Weekends exit successfully without deducting.
-- Eligible weekdays call `TransportPreferences.applyRecurringDeductionIfEligible(...)`.
+Home exposes explicit same-day Morning and Evening controls:
+- `recordManualCommuteDeduction(type, date)` subtracts the configured period total only after a user tap.
+- `manual_morning_date` and `manual_evening_date` block repeated taps for the same period and date.
+- `manual_morning_amount` and `manual_evening_amount` preserve the exact amount to refund if the user taps Undo later.
+- `reverseManualCommuteDeductionForToday(type)` refunds that stored amount once, removes the manual period state, and leaves manual-first mode enabled.
 
-Deduction eligibility:
-- Skips when `skip_deduction_date` or legacy `skip_today` applies to the deduction date.
-- Skips when the period was reverted for the same date.
-- Skips when that period already has a same-day deduction record.
-- Skips when configured fare total for the period is zero.
-- On success, subtracts the period amount, records last deduction date, records last deduction amount, clears that period's revert block, and removes legacy skip state.
+Manual commute deductions are not yet written into `manual_trips_json`; `RZ-TRIPS-003` owns visible combined history.
 
-Current limitation: automatic deduction history is period-level, not per-leg. Per-leg reversal requires a new history model.
+## Legacy Automatic Containment
+`DeductionWorker` remains only so WorkManager can instantiate stale work from older app versions. Its `doWork()` immediately returns success and never calls a balance mutation.
 
-## Skip Deductions Model
-The live model is date-based:
+`WorkScheduler.scheduleDeductions(context)` is deprecated and delegates to cancellation. The surviving `applyRecurringDeductionIfEligible(type, date)` compatibility path no-ops when `manual_first_deductions_enabled` is true or when a same-day manual commute period already exists. Legacy last-deduction keys are preserved so a same-day automatic deduction from before upgrade can block a duplicate manual deduction.
 
-```text
-skip_deduction_date = ISO_LOCAL_DATE
-```
-
-`saveSkipToday(true)` stores today's date. `saveSkipToday(false)` removes it. `migrateLegacySkipTodayIfNeeded()` converts legacy boolean `skip_today` to a dated key and removes expired skip dates.
-
-Both app startup and automatic deduction paths remove legacy skip state defensively.
-
-## Deduction Recovery Model
-`revertRecurringDeductionsForToday(periods)` accepts one or more periods:
-- refunds periods that were deducted today
-- removes their last deduction date and amount keys
-- sets same-day reverted keys to block re-deduction
-- refunds using recorded deduction amount when available, falling back to current fare settings
-
-The Settings UI exposes:
-- whole day
-- morning deduction
-- evening deduction
-
-It intentionally describes the current period-level model rather than pretending to have per-leg history.
+Legacy skip keys are cleared by the manual-first migration and are no longer exposed in Settings. Legacy automatic recovery code remains as compatibility surface, but the Settings UI no longer presents automatic recovery controls.
 
 ## Forecasting Model
 `Forecasting.kt` is pure calculation code.
@@ -222,9 +201,9 @@ Use instrumented tests for DataStore-backed behavior:
 - startup migration safety
 - top-up adjustments
 - manual trip record/reverse
-- recurring deduction idempotency
-- skip-date behavior
-- deduction revert behavior
+- manual commute deduction/reverse
+- manual-first stale automatic no-op guards
+- legacy recurring deduction compatibility
 
 Preferred commands:
 
@@ -244,5 +223,5 @@ Preferred commands:
 - Date-aware manual-trip records with planned trip date separate from creation time.
 - Calendar add-trip mode.
 - Forecasting that accounts for holidays, unavailable days, or planned trips.
-- Per-leg automatic deduction transaction history.
+- Visible manual commute deduction history and optional per-leg commute transaction detail.
 - More formal navigation if the current screen-key switch becomes too brittle.

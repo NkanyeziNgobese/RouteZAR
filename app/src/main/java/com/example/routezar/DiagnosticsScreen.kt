@@ -41,11 +41,15 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
 
     val todayKey = DeductionDayKey.today()
     val balance by transportPrefs.balanceFlow.collectAsState(initial = 0)
+    val manualFirstEnabled by transportPrefs.manualFirstDeductionsEnabledFlow.collectAsState(initial = false)
+    val manualMorningDate by transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
+    val manualEveningDate by transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
+    val manualMorningAmount by transportPrefs.manualCommuteDeductionAmountFlow(TripPeriod.MORNING).collectAsState(initial = 0)
+    val manualEveningAmount by transportPrefs.manualCommuteDeductionAmountFlow(TripPeriod.EVENING).collectAsState(initial = 0)
     val lastMorningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
     val lastEveningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
     val revertedMorningDate by transportPrefs.revertedDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
     val revertedEveningDate by transportPrefs.revertedDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
-    val skipDate by transportPrefs.skipDeductionDateFlow.collectAsState(initial = null)
     val fareSettings by transportPrefs.fareSettingsFlow.collectAsState(initial = FareSettings())
 
     Column(
@@ -70,7 +74,7 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
                 )
             }
             Text(
-                text = "Automation Status",
+                text = "Commute Status",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = RouteZarBlack
@@ -82,18 +86,46 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
         DiagnosticSection(title = "Today") {
             DiagnosticRow(label = "Day Key", value = todayKey)
             DiagnosticRow(label = "Current Balance", value = formatBalance(balance))
+            DiagnosticRow(
+                label = "Background Charges",
+                value = if (manualFirstEnabled) "Disabled" else "Legacy mode",
+                isHighlight = manualFirstEnabled
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        DiagnosticSection(title = "Deduction Status") {
+        DiagnosticSection(title = "Manual Commute") {
             DiagnosticRow(
-                label = "Last Morning Deduction",
+                label = "Morning Manual Date",
+                value = manualMorningDate.ifEmpty { "Never" },
+                isHighlight = manualMorningDate == todayKey
+            )
+            DiagnosticRow(
+                label = "Morning Manual Amount",
+                value = formatBalance(manualMorningAmount)
+            )
+            DiagnosticRow(
+                label = "Evening Manual Date",
+                value = manualEveningDate.ifEmpty { "Never" },
+                isHighlight = manualEveningDate == todayKey
+            )
+            DiagnosticRow(
+                label = "Evening Manual Amount",
+                value = formatBalance(manualEveningAmount)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        DiagnosticSection(title = "Legacy Automatic Guards") {
+            DiagnosticRow(
+                label = "Morning Legacy Date",
                 value = lastMorningDate.ifEmpty { "Never" },
                 isHighlight = lastMorningDate == todayKey
             )
             DiagnosticRow(
-                label = "Last Evening Deduction",
+                label = "Evening Legacy Date",
                 value = lastEveningDate.ifEmpty { "Never" },
                 isHighlight = lastEveningDate == todayKey
             )
@@ -106,11 +138,6 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
                 label = "Evening Revert Block",
                 value = revertedEveningDate.ifEmpty { "None" },
                 isHighlight = revertedEveningDate == todayKey
-            )
-            DiagnosticRow(
-                label = "Skip Deductions Date",
-                value = skipDate ?: "None",
-                isHighlight = skipDate == todayKey
             )
         }
 
