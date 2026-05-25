@@ -61,10 +61,10 @@ When a task is completed:
 - DataStore `transport_prefs` is the authoritative local store.
 - Startup code must never write balance unconditionally.
 - Balance mutations must remain atomic inside one `DataStore.edit` call.
-- Approved balance mutation paths are `adjustBalance`, `recordManualTrip`, `reverseManualTrip`, `recordManualCommuteDeduction`, `reverseManualCommuteDeductionForToday`, legacy compatibility `applyRecurringDeductionIfEligible`, legacy compatibility `revertRecurringDeductionsForToday`, and internal guarded `forceSetBalance` for tests/migrations only.
+- Approved balance mutation paths are `adjustBalance`, `recordManualTrip`, `reverseManualHistoryEntry`, legacy compatibility `reverseManualTrip`, `recordManualCommuteDeduction`, `reverseManualCommuteDeductionForToday`, legacy compatibility `applyRecurringDeductionIfEligible`, legacy compatibility `revertRecurringDeductionsForToday`, and internal guarded `forceSetBalance` for tests/migrations only.
 - WorkManager must not deduct balance; it remains only for cancelling/no-oping legacy automatic deduction work.
 - Morning and evening manual commute deductions must stay independently idempotent by date.
-- Manual trips and manual commute deductions are separate concepts until a planned history-model task combines their visibility.
+- Manual trips and manual commute deductions are separate concepts even though Recent Trips displays both in one visible history.
 
 ## Verification
 Prefer the narrowest verification that proves the task:

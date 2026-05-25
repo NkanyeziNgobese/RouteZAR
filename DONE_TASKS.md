@@ -6,6 +6,18 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-TRIPS-002 - Planned trips on unavailable or non-work days without work deductions. Made the manual-trip vs workday-commute separation explicit in Calendar add-trip mode, AddTripDialog, and Recent Trips copy, and added an instrumented test proving a weekend planned trip deducts only the trip amount without touching Morning/Evening commute state.
+  Scope: Copy-only UX clarification plus a behavioral regression test; no balance, persistence, deduction, or scheduling path changed. Planned trips and configured workday commute deductions remain independent code paths.
+
+- RZ-TRIPS-001 - Add trip on a custom future date through calendar. Replaced the immediate Home Add Trip dialog with a calendar-driven date picker that blocks past dates, captures the planned trip date into `serviceDateKey`, and still deducts the amount once on save.
+  Scope: ManualTripDraft now accepts a `plannedDate`, CalendarScreen renders an Add Trip mode that overlays the existing dialog, Recent Trips already displays `Trip date: ...`, and reversal continues through `reverseManualHistoryEntry` unchanged.
+
+- RZ-CALENDAR-001 - Schedule unavailable workdays from calendar. Added DataStore-backed `calendar_unavailable_dates` storage so current and future scheduled workdays can be toggled unavailable from Calendar and persist across restart.
+  Scope: Calendar now blocks past-day edits, preserves weekend and holiday meaning, shows unavailable-day styling plus inline tap feedback, and leaves balance, deductions, forecasting, and manual-trip behavior unchanged.
+
+- RZ-TRIPS-003 - Visible manual commute history. Extended `manual_trips_json` into a source-aware manual history stream so once-off trips and Morning/Evening commute deductions show together with recorded balance-after snapshots.
+  Scope: Added shared visible-entry reversal, commute history IDs, Recent Trips labels, legacy trip JSON compatibility, DataStore tests, and docs for the new history/reversal boundary.
+
 - RZ-DEDUCTIONS-003 - Manual-first commute deductions. Replaced background Morning/Evening deductions with explicit Home controls, same-day manual period guards, exact same-day undo, and stale WorkManager cancellation/no-op containment.
   Scope: Added manual-first DataStore keys and tests; Settings now shows manual commute messaging, Diagnostics shows manual/legacy guard state, and docs describe the new balance mutation boundary.
 

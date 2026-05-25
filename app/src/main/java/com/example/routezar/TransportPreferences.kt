@@ -2,15 +2,18 @@ package com.example.routezar
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import java.time.LocalDate
+import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -27,6 +30,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
  *   - [adjustBalance]                        — relative delta (top-up, positive or negative)
  *   - [recordManualTrip]                     — subtracts trip amount, appends trip log entry
  *   - [reverseManualTrip]                    — refunds a previously logged trip
+ *   - [reverseManualHistoryEntry]            - refunds one visible manual history entry
  *   - [recordManualCommuteDeduction]         - subtracts an explicit same-day commute period
  *   - [reverseManualCommuteDeductionForToday] - refunds an explicit same-day commute period
  *   - [applyRecurringDeductionIfEligible]    - legacy compatibility path
@@ -57,8 +61,11 @@ class TransportPreferences(private val context: Context) {
         val MANUAL_EVENING_DEDUCTION_DATE_KEY = stringPreferencesKey("manual_evening_date")
         val MANUAL_MORNING_DEDUCTION_AMOUNT_KEY = intPreferencesKey("manual_morning_amount")
         val MANUAL_EVENING_DEDUCTION_AMOUNT_KEY = intPreferencesKey("manual_evening_amount")
+        val MANUAL_MORNING_DEDUCTION_HISTORY_ID_KEY = stringPreferencesKey("manual_morning_history_id")
+        val MANUAL_EVENING_DEDUCTION_HISTORY_ID_KEY = stringPreferencesKey("manual_evening_history_id")
         val FARE_SETTINGS_JSON_KEY = stringPreferencesKey("fare_settings_json")
         val MANUAL_TRIPS_JSON_KEY = stringPreferencesKey("manual_trips_json")
+        val CALENDAR_UNAVAILABLE_DATES_KEY = stringSetPreferencesKey("calendar_unavailable_dates")
     }
 
     private val preferencesFlow: Flow<Preferences> = context.dataStore.data.catch { exception ->
@@ -87,6 +94,10 @@ class TransportPreferences(private val context: Context) {
 
     val manualTripsFlow: Flow<List<ManualTripRecord>> = preferencesFlow.map { preferences ->
         ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+    }
+
+    val unavailableCalendarDatesFlow: Flow<Set<String>> = preferencesFlow.map { preferences ->
+        preferences[CALENDAR_UNAVAILABLE_DATES_KEY] ?: emptySet()
     }
 
     val manualFirstDeductionsEnabledFlow: Flow<Boolean> = preferencesFlow.map { preferences ->
@@ -193,10 +204,31 @@ class TransportPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setCalendarDayUnavailable(date: LocalDate, isUnavailable: Boolean) {
+        val dayKey = DeductionDayKey.from(date)
+        context.dataStore.edit { preferences ->
+            val unavailableDates = preferences[CALENDAR_UNAVAILABLE_DATES_KEY] ?: emptySet()
+            val updatedUnavailableDates = if (isUnavailable) {
+                unavailableDates + dayKey
+            } else {
+                unavailableDates - dayKey
+            }
+
+            if (updatedUnavailableDates.isEmpty()) {
+                preferences.remove(CALENDAR_UNAVAILABLE_DATES_KEY)
+            } else {
+                preferences[CALENDAR_UNAVAILABLE_DATES_KEY] = updatedUnavailableDates
+            }
+        }
+    }
+
     suspend fun recordManualTrip(trip: ManualTripRecord): Int {
-        val normalizedTrip = trip.normalized()
+        val normalizedTrip = trip.copy(source = ManualTripHistorySource.ONCE_OFF).normalized()
         require(normalizedTrip.amount > 0) {
             "Manual trip amount must be greater than zero."
+        }
+        require(normalizedTrip.type != null) {
+            "Manual trip type is required for once-off trips."
         }
 
         var updatedBalance = 0
@@ -206,35 +238,67 @@ class TransportPreferences(private val context: Context) {
             updatedBalance = currentBalance - normalizedTrip.amount
             preferences[BALANCE_KEY] = updatedBalance
 
+            val tripToRecord = normalizedTrip.copy(balanceAfter = updatedBalance)
             val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
             preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(
-                listOf(normalizedTrip) + existingTrips
+                listOf(tripToRecord) + existingTrips
             )
         }
 
         return updatedBalance
     }
 
-    suspend fun reverseManualTrip(tripId: String): Int {
-        var updatedBalance = 0
-
+    suspend fun reverseManualHistoryEntry(entryId: String): ManualHistoryReversalResult {
+        var result = ManualHistoryReversalResult(
+            entryId = entryId,
+            amount = 0,
+            updatedBalance = DEFAULT_BALANCE,
+            outcome = ManualHistoryReversalOutcome.NOT_FOUND
+        )
         context.dataStore.edit { preferences ->
-            val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
-            val tripToReverse = existingTrips.find { it.id == tripId }
-            
-            val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
-            if (tripToReverse != null) {
-                updatedBalance = currentBalance + tripToReverse.amount
-                preferences[BALANCE_KEY] = updatedBalance
-                
-                val updatedTrips = existingTrips.filter { it.id != tripId }
-                preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(updatedTrips)
-            } else {
-                updatedBalance = currentBalance
-            }
+            result = reverseManualHistoryEntryInPreferences(
+                preferences = preferences,
+                entryId = entryId
+            )
+        }
+        return result
+    }
+
+    suspend fun reverseManualTrip(tripId: String): Int {
+        return reverseManualHistoryEntry(tripId).updatedBalance
+    }
+
+    private fun reverseManualHistoryEntryInPreferences(
+        preferences: MutablePreferences,
+        entryId: String,
+        canReverse: (ManualTripRecord) -> Boolean = { true }
+    ): ManualHistoryReversalResult {
+        val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+        val tripToReverse = existingTrips.find { trip -> trip.id == entryId }
+        val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
+
+        if (tripToReverse == null || !canReverse(tripToReverse)) {
+            return ManualHistoryReversalResult(
+                entryId = entryId,
+                amount = 0,
+                updatedBalance = currentBalance,
+                outcome = ManualHistoryReversalOutcome.NOT_FOUND
+            )
         }
 
-        return updatedBalance
+        val updatedBalance = currentBalance + tripToReverse.amount
+        preferences[BALANCE_KEY] = updatedBalance
+
+        val updatedTrips = existingTrips.filter { trip -> trip.id != entryId }
+        preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(updatedTrips)
+        clearManualCommuteStateForHistoryEntry(preferences, tripToReverse)
+
+        return ManualHistoryReversalResult(
+            entryId = entryId,
+            amount = tripToReverse.amount,
+            updatedBalance = updatedBalance,
+            outcome = ManualHistoryReversalOutcome.REVERSED
+        )
     }
 
     fun lastDeductionDateFlow(type: TripPeriod): Flow<String> = preferencesFlow.map { preferences ->
@@ -290,6 +354,7 @@ class TransportPreferences(private val context: Context) {
             val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
             val manualDateKey = manualDeductionDateKey(type)
             val manualAmountKey = manualDeductionAmountKey(type)
+            val manualHistoryIdKey = manualDeductionHistoryIdKey(type)
             val legacyDateKey = lastDeductionDateKey(type)
             val legacyAmountKey = lastDeductionAmountKey(type)
 
@@ -335,10 +400,25 @@ class TransportPreferences(private val context: Context) {
             }
 
             val updatedBalance = currentBalance - deductionAmount
+            val historyEntry = ManualTripRecord(
+                id = UUID.randomUUID().toString(),
+                type = null,
+                amount = deductionAmount,
+                timestampMillis = System.currentTimeMillis(),
+                source = ManualTripHistorySource.fromTripPeriod(type),
+                serviceDateKey = dayKey,
+                balanceAfter = updatedBalance
+            ).normalized()
             preferences[BALANCE_KEY] = updatedBalance
             preferences[manualDateKey] = dayKey
             preferences[manualAmountKey] = deductionAmount
+            preferences[manualHistoryIdKey] = historyEntry.id
             preferences.remove(revertedDeductionDateKey(type))
+
+            val existingTrips = ManualTripJson.deserialize(preferences[MANUAL_TRIPS_JSON_KEY])
+            preferences[MANUAL_TRIPS_JSON_KEY] = ManualTripJson.serialize(
+                listOf(historyEntry) + existingTrips
+            )
 
             result = ManualCommuteDeductionResult(
                 period = type,
@@ -370,6 +450,7 @@ class TransportPreferences(private val context: Context) {
             val currentBalance = preferences[BALANCE_KEY] ?: DEFAULT_BALANCE
             val manualDateKey = manualDeductionDateKey(type)
             val manualAmountKey = manualDeductionAmountKey(type)
+            val manualHistoryIdKey = manualDeductionHistoryIdKey(type)
 
             if (preferences[manualDateKey] != dayKey) {
                 result = ManualCommuteReversalResult(
@@ -382,11 +463,32 @@ class TransportPreferences(private val context: Context) {
                 return@edit
             }
 
+            val historyEntryId = preferences[manualHistoryIdKey]
+            if (historyEntryId != null) {
+                val historyReversal = reverseManualHistoryEntryInPreferences(
+                    preferences = preferences,
+                    entryId = historyEntryId
+                ) { entry ->
+                    entry.source.tripPeriod == type && entry.serviceDateKey == dayKey
+                }
+                if (historyReversal.didReverse) {
+                    result = ManualCommuteReversalResult(
+                        period = type,
+                        date = dayKey,
+                        amount = historyReversal.amount,
+                        updatedBalance = historyReversal.updatedBalance,
+                        outcome = ManualCommuteReversalOutcome.REVERSED
+                    )
+                    return@edit
+                }
+            }
+
             val amountToRefund = preferences[manualAmountKey]?.takeIf { amount -> amount > 0 } ?: 0
             val updatedBalance = currentBalance + amountToRefund
             preferences[BALANCE_KEY] = updatedBalance
             preferences.remove(manualDateKey)
             preferences.remove(manualAmountKey)
+            preferences.remove(manualHistoryIdKey)
 
             result = ManualCommuteReversalResult(
                 period = type,
@@ -559,6 +661,27 @@ class TransportPreferences(private val context: Context) {
         TripPeriod.EVENING -> MANUAL_EVENING_DEDUCTION_AMOUNT_KEY
     }
 
+    private fun manualDeductionHistoryIdKey(type: TripPeriod): Preferences.Key<String> = when (type) {
+        TripPeriod.MORNING -> MANUAL_MORNING_DEDUCTION_HISTORY_ID_KEY
+        TripPeriod.EVENING -> MANUAL_EVENING_DEDUCTION_HISTORY_ID_KEY
+    }
+
+    private fun clearManualCommuteStateForHistoryEntry(
+        preferences: MutablePreferences,
+        entry: ManualTripRecord
+    ) {
+        val period = entry.source.tripPeriod ?: return
+        val historyIdKey = manualDeductionHistoryIdKey(period)
+        val storedHistoryId = preferences[historyIdKey]
+        val storedDate = preferences[manualDeductionDateKey(period)]
+
+        if (storedHistoryId == entry.id || (storedHistoryId == null && storedDate == entry.serviceDateKey)) {
+            preferences.remove(manualDeductionDateKey(period))
+            preferences.remove(manualDeductionAmountKey(period))
+            preferences.remove(historyIdKey)
+        }
+    }
+
     private fun effectiveSkipDeductionDate(
         preferences: Preferences,
         todayKey: String = DeductionDayKey.today()
@@ -568,6 +691,21 @@ class TransportPreferences(private val context: Context) {
                 ?.takeIf { legacySkipToday -> legacySkipToday }
                 ?.let { todayKey }
     }
+}
+
+enum class ManualHistoryReversalOutcome {
+    REVERSED,
+    NOT_FOUND
+}
+
+data class ManualHistoryReversalResult(
+    val entryId: String,
+    val amount: Int,
+    val updatedBalance: Int,
+    val outcome: ManualHistoryReversalOutcome
+) {
+    val didReverse: Boolean
+        get() = outcome == ManualHistoryReversalOutcome.REVERSED
 }
 
 enum class ManualCommuteDeductionOutcome {

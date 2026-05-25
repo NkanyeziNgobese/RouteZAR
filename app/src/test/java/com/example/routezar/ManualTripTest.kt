@@ -1,5 +1,6 @@
 package com.example.routezar
 
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -72,6 +73,53 @@ class ManualTripTest {
     }
 
     @Test
+    fun serializeAndDeserialize_preserveCommuteDeductionsAndBalanceSnapshots() {
+        val originalTrips = listOf(
+            ManualTripRecord(
+                id = "morning-1",
+                type = null,
+                amount = 44,
+                timestampMillis = 3000L,
+                source = ManualTripHistorySource.MORNING_COMMUTE,
+                serviceDateKey = "2026-04-27",
+                balanceAfter = 456
+            )
+        )
+
+        val restoredTrips = ManualTripJson.deserialize(
+            ManualTripJson.serialize(originalTrips)
+        )
+
+        assertEquals(originalTrips, restoredTrips)
+    }
+
+    @Test
+    fun deserialize_legacyTripsWithoutSource_readAsOnceOffTrips() {
+        val restoredTrips = ManualTripJson.deserialize(
+            """
+                [
+                  {
+                    "id": "trip-1",
+                    "type": "taxi",
+                    "amount": 35,
+                    "note": "Legacy",
+                    "timestampMillis": 2000
+                  }
+                ]
+            """.trimIndent()
+        )
+
+        val restoredTrip = restoredTrips.single()
+        assertEquals("trip-1", restoredTrip.id)
+        assertEquals(ManualTripHistorySource.ONCE_OFF, restoredTrip.source)
+        assertEquals(ManualTripType.TAXI, restoredTrip.type)
+        assertEquals(35, restoredTrip.amount)
+        assertEquals("Legacy", restoredTrip.note)
+        assertEquals(2000L, restoredTrip.timestampMillis)
+        assertNull(restoredTrip.balanceAfter)
+    }
+
+    @Test
     fun deserialize_skipsInvalidTripEntries() {
         val restoredTrips = ManualTripJson.deserialize(
             """
@@ -107,6 +155,57 @@ class ManualTripTest {
         assertEquals(80, restoredTrips.single().amount)
         assertEquals("Valid", restoredTrips.single().note)
         assertEquals(5000L, restoredTrips.single().timestampMillis)
+    }
+
+    @Test
+    fun toRecordOrNull_setsServiceDateKeyFromPlannedDate() {
+        val plannedDate = LocalDate.of(2026, 6, 1)
+        val trip = ManualTripDraft(
+            type = ManualTripType.UBER,
+            amountInput = "120",
+            noteInput = "Concert"
+        ).toRecordOrNull(
+            timestampMillis = 555L,
+            id = "trip-planned",
+            plannedDate = plannedDate
+        )
+
+        requireNotNull(trip)
+        assertEquals("2026-06-01", trip.serviceDateKey)
+        assertEquals(ManualTripHistorySource.ONCE_OFF, trip.source)
+        assertEquals(ManualTripType.UBER, trip.type)
+        assertEquals(120, trip.amount)
+    }
+
+    @Test
+    fun toRecordOrNull_withoutPlannedDate_leavesServiceDateKeyNull() {
+        val trip = ManualTripDraft(
+            type = ManualTripType.TAXI,
+            amountInput = "40"
+        ).toRecordOrNull(id = "trip-no-date")
+
+        requireNotNull(trip)
+        assertNull(trip.serviceDateKey)
+    }
+
+    @Test
+    fun serializeAndDeserialize_preserveOnceOffPlannedDate() {
+        val originalTrips = listOf(
+            ManualTripRecord(
+                id = "planned-1",
+                type = ManualTripType.CUSTOM,
+                amount = 60,
+                note = "Future ride",
+                timestampMillis = 8000L,
+                serviceDateKey = "2026-07-15"
+            )
+        )
+
+        val restoredTrips = ManualTripJson.deserialize(
+            ManualTripJson.serialize(originalTrips)
+        )
+
+        assertEquals(originalTrips, restoredTrips)
     }
 
     @Test

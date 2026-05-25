@@ -12,16 +12,16 @@ This file is the durable handoff for RouteZAR work.
 
 ## Current Snapshot
 - RouteZAR is a local-first Android commute-balance app built with Kotlin, Jetpack Compose, DataStore Preferences, and legacy WorkManager cleanup.
-- The app tracks a stored transport balance, configurable morning/evening fare legs, manual once-off trips, explicit manual morning/evening commute deductions, recent trips, payday forecasting, commute diagnostics, and a read-only calendar.
+- The app tracks a stored transport balance, configurable morning/evening fare legs, manual once-off trips, explicit manual morning/evening commute deductions, recent trips, payday forecasting, commute diagnostics, and a calendar with persisted unavailable workdays.
 - The canonical persisted balance lives in DataStore under the `transport_prefs` store. Startup must not seed or overwrite balance.
 - The main navigation is in-memory inside `MainActivity` with screens keyed as `home`, `settings`, `recent_trips`, `forecast`, `diagnostics`, and `calendar`.
-- The current plan focus is visible balance history for manual commute deductions and future calendar-driven trip planning.
+- The current plan focus is future-date trip planning and planned-trip behavior on unavailable or non-work days.
 
 ## Shipped Scope
 - Home screen with:
   - current balance card
   - top-up flow with payday helper
-  - manual Add Trip dialog for immediate trip deduction
+  - Add Trip button that opens the calendar in add-trip mode for picking a planned (today or future) trip date
   - explicit same-day Morning and Evening commute deduction controls
   - Recent Trips link
   - Payday Forecast summary
@@ -36,24 +36,29 @@ This file is the durable handoff for RouteZAR work.
   - App startup cancels legacy `MorningDeduction` and `EveningDeduction` WorkManager jobs.
   - `DeductionWorker` is a compatibility no-op so stale work cannot subtract balance.
   - `TransportPreferences.recordManualCommuteDeduction(...)` performs the atomic deduction and guards same-day duplicates by period.
-  - `reverseManualCommuteDeductionForToday(...)` refunds the stored same-day manual commute amount once.
+  - Successful manual commute deductions now create visible Recent Trips history entries with source metadata and a recorded balance-after snapshot.
+  - `reverseManualCommuteDeductionForToday(...)` uses the shared visible-history reversal when a history entry exists, then falls back to the stored same-day manual commute amount for older state.
 - Manual trips:
-  - `ManualTripDraft` validates type, positive whole-number amount, and optional note.
-  - `recordManualTrip(...)` deducts the amount and prepends a trip log record.
-  - Recent Trips can reverse a manual trip, refunding the stored amount and removing the record.
+  - `ManualTripDraft` validates type, positive whole-number amount, and optional note, and accepts an optional `plannedDate` that is stored as the visible-history `serviceDateKey`.
+  - `recordManualTrip(...)` deducts the amount immediately and prepends a once-off visible history record with the recorded balance after the deduction; the planned trip date is preserved in `serviceDateKey`.
+  - The Home Add Trip button now opens the Calendar in add-trip mode, where the user picks today or any future date before entering trip details. Past dates are blocked.
+  - Recent Trips shows once-off trips plus Morning/Evening commute deductions in one list, renders the planned trip date when present, and reverses visible entries through `reverseManualHistoryEntry(...)`.
 - Forecasting:
   - Payday defaults to the 25th.
   - If the 25th falls on a weekend, observed payday is the previous Friday.
   - Forecasting counts weekdays until observed payday and estimates projected cost, shortfall, required top-up, and run-out date.
 - Calendar:
   - Calendar view shows month navigation, weekday workdays, weekends, hardcoded 2026 local holidays, and today.
-  - Calendar is currently read-only; unavailable-day scheduling is pending.
+  - Users can tap current or future scheduled workdays to toggle persisted unavailable-day state.
+  - Past workdays stay read-only, and weekends plus holidays remain non-workdays.
+  - Calendar also exposes an add-trip mode launched from Home > Add Trip: tapping today or a future day opens the trip dialog pre-filled with that date; past dates are blocked.
 - Diagnostics:
   - Shows today's key, current balance, manual-first mode, manual commute dates/amounts, legacy automatic guards, and fare totals.
 
 ## Current Focus
-- `RZ-TRIPS-003`: show manual commute deductions in visible trip history.
-- Calendar-driven unavailable-day scheduling and future-date trip planning remain pending, but visible balance history is the next deduction-related priority.
+- Future-date trip planning is shipped: Home Add Trip routes through Calendar add-trip mode and stores the planned date in `serviceDateKey`.
+- Planned trips on unavailable days, weekends, and holidays are shipped (RZ-TRIPS-002): only the trip amount is deducted, Morning/Evening commute state is untouched, and Calendar/AddTrip/Recent Trips copy explicitly distinguishes manual planned trips from scheduled workday commute deductions.
+- Visible balance history for once-off trips and manual commute deductions is shipped at period level.
 
 ## Key Decisions and Constraints
 - DataStore is the source of truth for local app state. Do not add parallel balance state.
@@ -61,22 +66,23 @@ This file is the durable handoff for RouteZAR work.
 - Every balance mutation must be atomic inside one `DataStore.edit` block.
 - `forceSetBalance(...)` is test/migration-only and must stay internal.
 - WorkManager must not deduct balance. It remains only for legacy cancellation and stale-worker no-op compatibility.
-- Manual commute deductions are currently morning/evening period-level records, not per-leg transaction history.
+- Manual commute deductions are visible as morning/evening period-level history records, not per-leg transaction history.
 - Skip Deductions Today is legacy state and no longer has a Settings UI in manual-first mode.
-- Manual trips and manual commute deductions are separate concepts. A planned manual trip must not imply that commute deductions should run.
+- Manual trips and manual commute deductions are separate concepts even though Recent Trips displays both. A planned manual trip must not imply that commute deductions should run. Planning a trip on a weekend, holiday, or unavailable day deducts only the trip amount and never writes Morning/Evening manual commute state.
+- Calendar unavailable days are currently display-only schedule annotations; they do not yet change commute deductions, forecasting, or manual-trip behavior.
 - Calendar holidays are currently a static 2026 local list in `CalendarScreen.kt`.
 
 ## Important Implementation Notes
 - `MainActivity.kt` owns app startup, in-memory screen switching, theme colors, Home UI, top-up dialog, immediate Add Trip dialog, same-day Morning/Evening manual commute controls, and legacy deduction work cancellation.
-- `TransportPreferences.kt` owns DataStore access, balance mutations, fare settings persistence, manual-trip persistence, manual commute deduction state, manual-first migration, legacy skip cleanup, and stale automatic deduction guards.
+- `TransportPreferences.kt` owns DataStore access, balance mutations, fare settings persistence, visible manual-history persistence, manual commute deduction state, calendar unavailable-day persistence, manual-first migration, legacy skip cleanup, and stale automatic deduction guards.
 - `FareSettings.kt` owns fare-leg models, default fare legs, trip-period IDs, total calculation, and JSON serialization.
-- `ManualTrip.kt` owns manual-trip models, draft validation, and JSON serialization.
+- `ManualTrip.kt` owns manual-trip draft validation, visible manual-history models, and JSON serialization.
 - `DeductionWorker.kt` is now a compatibility no-op for stale WorkManager jobs from older app versions.
 - `WorkScheduler.kt` cancels unique legacy morning and evening deduction work.
 - `Forecasting.kt` owns payday policy and pure forecasting calculations.
-- `CalendarScreen.kt` owns the read-only calendar UI and hardcoded 2026 holiday list.
+- `CalendarScreen.kt` owns the calendar UI, DataStore-backed unavailable-day toggling, and hardcoded 2026 holiday list.
 - `SettingsScreen.kt` owns fare-leg editing, manual commute messaging, and the commute status entry point.
-- `RecentTripsScreen.kt` owns manual-trip display and reversal.
+- `RecentTripsScreen.kt` owns visible manual-history display and reversal for once-off trips plus manual commute deductions.
 - `DiagnosticsScreen.kt` owns read-only manual commute and legacy guard status display.
 
 ## Docs To Read Before RouteZAR Work

@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import java.text.DecimalFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
 
 
@@ -88,7 +90,8 @@ class MainActivity : ComponentActivity() {
                         onNavigateToSettings = { currentScreen = "settings" },
                         onNavigateToRecentTrips = { currentScreen = "recent_trips" },
                         onNavigateToForecast = { currentScreen = "forecast" },
-                        onNavigateToCalendar = { currentScreen = "calendar" }
+                        onNavigateToCalendar = { currentScreen = "calendar" },
+                        onNavigateToAddTrip = { currentScreen = "calendar_add_trip" }
                     )
                     "settings" -> SettingsScreen(
                         onNavigateBack = { currentScreen = "home" },
@@ -98,6 +101,11 @@ class MainActivity : ComponentActivity() {
                     "forecast" -> ForecastScreen(onNavigateBack = { currentScreen = "home" })
                     "diagnostics" -> DiagnosticsScreen(onNavigateBack = { currentScreen = "settings" })
                     "calendar" -> CalendarScreen(onNavigateBack = { currentScreen = "home" })
+                    "calendar_add_trip" -> CalendarScreen(
+                        onNavigateBack = { currentScreen = "home" },
+                        isAddTripMode = true,
+                        onTripSaved = { currentScreen = "home" }
+                    )
                 }
             }
         }
@@ -113,6 +121,9 @@ internal val RouteZarGreen = Color(0xFF2E7D32)
 internal val RouteZarWhite = Color(0xFFFFFFFF)
 internal val RouteZarBlack = Color(0xFF000000)
 internal val RouteZarCardBorder = Color(0xFFE0E0E0)
+
+private val AddTripDialogDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")
 
 @Composable
 fun RouteZARTheme(content: @Composable () -> Unit) {
@@ -157,7 +168,8 @@ fun RouteZARHomeScreen(
     onNavigateToSettings: () -> Unit,
     onNavigateToRecentTrips: () -> Unit,
     onNavigateToForecast: () -> Unit,
-    onNavigateToCalendar: () -> Unit
+    onNavigateToCalendar: () -> Unit,
+    onNavigateToAddTrip: () -> Unit
 ) {
     val context = LocalContext.current
     val transportPrefs = remember { TransportPreferences(context) }
@@ -173,7 +185,6 @@ fun RouteZARHomeScreen(
     val legacyEveningDate by transportPrefs.lastDeductionDateFlow(TripPeriod.EVENING).collectAsState(initial = "")
 
     var showTopUpDialog by remember { mutableStateOf(false) }
-    var showAddTripDialog by remember { mutableStateOf(false) }
     var commuteActionMessage by remember { mutableStateOf<String?>(null) }
 
     val forecast = PaydayForecasting.calculateForecast(
@@ -285,7 +296,7 @@ fun RouteZARHomeScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedButton(
-                    onClick = { showAddTripDialog = true },
+                    onClick = onNavigateToAddTrip,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f))
@@ -347,18 +358,6 @@ fun RouteZARHomeScreen(
             )
         }
 
-        if (showAddTripDialog) {
-            AddTripDialog(
-                currentBalance = balance,
-                onDismiss = { showAddTripDialog = false },
-                onConfirm = { trip ->
-                    scope.launch {
-                        transportPrefs.recordManualTrip(trip)
-                        showAddTripDialog = false
-                    }
-                }
-            )
-        }
     }
 }
 
@@ -765,19 +764,53 @@ internal fun ForecastDetailRow(
 fun AddTripDialog(
     currentBalance: Int,
     onDismiss: () -> Unit,
-    onConfirm: (ManualTripRecord) -> Unit
+    onConfirm: (ManualTripRecord) -> Unit,
+    plannedDate: LocalDate? = null,
+    nonWorkdayDescription: String? = null
 ) {
     var draft by remember { mutableStateOf(ManualTripDraft()) }
     val tripAmount = draft.amountOrNull
     val projectedBalance = tripAmount?.let { amount -> currentBalance - amount }
+    val plannedDateLabel = plannedDate?.format(AddTripDialogDateFormatter)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Trip") },
         text = {
             Column {
-                Text("Record a once-off transport trip and deduct it from your balance now.")
+                Text(
+                    text = if (plannedDateLabel == null) {
+                        "Record a once-off transport trip and deduct it from your balance now."
+                    } else {
+                        "Plan a once-off trip for $plannedDateLabel. The amount is deducted now and the trip date is shown in Recent Trips."
+                    }
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Manual trip only — no Morning or Evening workday commute deduction is added for this day.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.DarkGray
+                )
                 Spacer(modifier = Modifier.height(12.dp))
+
+                if (plannedDateLabel != null) {
+                    Text(
+                        text = "Trip date: $plannedDateLabel",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RouteZarBlack
+                    )
+                    nonWorkdayDescription?.let { description ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "This date is a $description, so it is not a scheduled workday.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RouteZarOrange,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
                 Text(
                     text = "Trip type",
@@ -849,7 +882,7 @@ fun AddTripDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val manualTrip = draft.toRecordOrNull() ?: return@Button
+                    val manualTrip = draft.toRecordOrNull(plannedDate = plannedDate) ?: return@Button
                     onConfirm(manualTrip)
                 },
                 enabled = draft.validationError == null
