@@ -54,6 +54,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -73,6 +74,10 @@ class MainActivity : ComponentActivity() {
             // Any unconditional balance write here will silently reset the user's real balance.
             // Use TransportPreferences.forceSetBalance only in tests or one-time migrations,
             // and always guard it behind an explicit condition, never at startup unconditionally.
+            RouteZarLogger.log(
+                this@MainActivity, "STARTUP",
+                "App started. today=${DeductionDayKey.today()}"
+            )
             prefs.migrateManualFirstDeductionsIfNeeded()
         }
 
@@ -731,7 +736,12 @@ fun TopUpDialog(
 internal fun ForecastDetailRow(
     label: String,
     value: String,
-    valueColor: Color = RouteZarBlack
+    valueColor: Color = RouteZarBlack,
+    labelColor: Color = RouteZarBlack,
+    labelFontWeight: FontWeight = FontWeight.Normal,
+    valueFontWeight: FontWeight = FontWeight.Medium,
+    labelFontSize: TextUnit = 14.sp,
+    valueFontSize: TextUnit = 14.sp
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -741,8 +751,9 @@ internal fun ForecastDetailRow(
         Text(
             text = label,
             modifier = Modifier.weight(1f),
-            color = RouteZarBlack,
-            fontSize = 14.sp
+            color = labelColor,
+            fontWeight = labelFontWeight,
+            fontSize = labelFontSize
         )
 
         Spacer(modifier = Modifier.width(16.dp))
@@ -750,8 +761,8 @@ internal fun ForecastDetailRow(
         Text(
             text = value,
             color = valueColor,
-            fontWeight = FontWeight.Medium,
-            fontSize = 14.sp
+            fontWeight = valueFontWeight,
+            fontSize = valueFontSize
         )
     }
 }

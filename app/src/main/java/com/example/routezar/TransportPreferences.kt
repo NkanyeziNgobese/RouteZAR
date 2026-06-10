@@ -192,17 +192,38 @@ class TransportPreferences(private val context: Context) {
     }
 
     /**
-     * Enables the manual-first commute model and clears legacy skip state.
+     * Enables the manual-first commute model, clears legacy skip state, and removes any
+     * today-matching automatic deduction date keys left by a stale WorkManager job.
      *
-     * This startup migration does not touch balance. Existing automatic deduction dates/amounts
-     * are deliberately preserved as duplicate-charge guards for the current day.
+     * A stale job from an older build can write [LAST_MORNING_DEDUCTION_DATE_KEY] /
+     * [LAST_EVENING_DEDUCTION_DATE_KEY] with today's key BEFORE this startup migration
+     * runs, which causes [legacyLockedCommutePeriodsForTodayFlow] to treat today's
+     * commute as already done and hides the manual Deduct button. Clearing those keys
+     * here (plus the [legacyLockedPeriodsForToday] fix that ignores them in manual-first
+     * mode) ensures the controls are always visible after the user opens the app.
+     *
+     * This migration does not touch balance.
      */
     suspend fun migrateManualFirstDeductionsIfNeeded() {
+        val todayKey = DeductionDayKey.today()
+        val clearedPeriods = mutableListOf<String>()
         context.dataStore.edit { preferences ->
             preferences[MANUAL_FIRST_DEDUCTIONS_ENABLED_KEY] = true
             preferences.remove(LEGACY_SKIP_TODAY_KEY)
             preferences.remove(SKIP_DEDUCTION_DATE_KEY)
+            for (period in TripPeriod.entries) {
+                if (preferences[lastDeductionDateKey(period)] == todayKey) {
+                    preferences.remove(lastDeductionDateKey(period))
+                    preferences.remove(lastDeductionAmountKey(period))
+                    clearedPeriods += period.storageValue
+                }
+            }
         }
+        val clearedMsg = if (clearedPeriods.isEmpty()) "none" else clearedPeriods.joinToString()
+        RouteZarLogger.log(
+            context, "MIGRATION",
+            "manual-first=true today=$todayKey auto-locks-cleared=$clearedMsg"
+        )
     }
 
     suspend fun getFareSettings(): FareSettings {
@@ -489,6 +510,11 @@ class TransportPreferences(private val context: Context) {
             )
         }
 
+        RouteZarLogger.log(
+            context, "DEDUCT",
+            "outcome=${result.outcome} leg=${result.legRef?.displayName() ?: "n/a"}" +
+                " amount=${result.amount} balance-after=${result.updatedBalance} date=${result.date}"
+        )
         return result
     }
 
@@ -590,6 +616,11 @@ class TransportPreferences(private val context: Context) {
             result = result.copy(updatedBalance = currentBalance)
         }
 
+        RouteZarLogger.log(
+            context, "UNDO",
+            "outcome=${result.outcome} amount=${result.amount}" +
+                " balance-after=${result.updatedBalance} date=${result.date}"
+        )
         return result
     }
 
@@ -608,9 +639,16 @@ class TransportPreferences(private val context: Context) {
     private fun legacyLockedPeriodsForToday(
         preferences: Preferences,
         dayKey: String
-    ): Set<TripPeriod> = TripPeriod.entries.filterTo(mutableSetOf()) { period ->
-        preferences[manualDeductionDateKey(period)] == dayKey ||
-            preferences[lastDeductionDateKey(period)] == dayKey
+    ): Set<TripPeriod> {
+        // In manual-first mode, automatic deduction date keys (last_*_date) must NOT lock
+        // manual commute controls. A stale WorkManager job from an older build can write
+        // these keys even when automatic deductions are disabled, which would falsely hide
+        // the Deduct button on the home screen.
+        val manualFirstEnabled = preferences[MANUAL_FIRST_DEDUCTIONS_ENABLED_KEY] == true
+        return TripPeriod.entries.filterTo(mutableSetOf()) { period ->
+            preferences[manualDeductionDateKey(period)] == dayKey ||
+                (!manualFirstEnabled && preferences[lastDeductionDateKey(period)] == dayKey)
+        }
     }
 
     suspend fun revertRecurringDeductionsForToday(periods: Collection<TripPeriod>): DeductionRevertResult {
@@ -744,6 +782,11 @@ class TransportPreferences(private val context: Context) {
             didDeduct = true
         }
 
+        RouteZarLogger.log(
+            context, "AUTO",
+            "applyRecurringDeductionIfEligible type=${type.storageValue}" +
+                " date=${DeductionDayKey.from(date)} deducted=$didDeduct"
+        )
         return didDeduct
     }
 

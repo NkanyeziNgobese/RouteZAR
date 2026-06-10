@@ -1,5 +1,7 @@
 package com.example.routezar
 
+import java.time.LocalDate
+import java.time.ZoneId
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -21,7 +23,8 @@ data class ForecastResult(
     val projectedCommuteCost: Int,
     val isBalanceSufficient: Boolean,
     val shortfallAmount: Int,
-    val runOutDate: Calendar?
+    val runOutDate: Calendar?,
+    val workdayDates: List<LocalDate> = emptyList()
 ) {
     val requiredTopUpAmount: Int
         get() = if (isBalanceSufficient) 0 else shortfallAmount
@@ -40,7 +43,19 @@ object PaydayForecasting {
             paydayPolicy = paydayPolicy
         )
         val dailyCommuteCost = fareSettings.normalized().totalDailyDeduction
-        val remainingWorkdays = countRemainingWorkdays(normalizedToday, observedPayday)
+        val workdayDates = mutableListOf<LocalDate>()
+        val cursor = normalizedToday.atStartOfDay()
+        while (cursor.before(observedPayday)) {
+            if (cursor.isWeekday()) {
+                workdayDates.add(
+                    cursor.toInstant()
+                        .atZone(ZoneId.systemDefault())
+                        .toLocalDate()
+                )
+            }
+            cursor.add(Calendar.DAY_OF_MONTH, 1)
+        }
+        val remainingWorkdays = workdayDates.size
         val projectedCommuteCost = dailyCommuteCost * remainingWorkdays
         val shortfallAmount = (projectedCommuteCost - balance).coerceAtLeast(0)
 
@@ -55,7 +70,8 @@ object PaydayForecasting {
                 dailyCommuteCost = dailyCommuteCost,
                 today = normalizedToday,
                 payday = observedPayday
-            )
+            ),
+            workdayDates = workdayDates
         )
     }
 

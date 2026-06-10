@@ -1,5 +1,8 @@
 package com.example.routezar
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -16,16 +19,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,13 +43,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
     val context = LocalContext.current
     val transportPrefs = remember { TransportPreferences(context) }
+    val scope = rememberCoroutineScope()
 
     val todayKey = DeductionDayKey.today()
+
+    var logEntries by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            logEntries = RouteZarLogger.readRecentEntries(context, maxLines = 150)
+        }
+    }
     val balance by transportPrefs.balanceFlow.collectAsState(initial = 0)
     val manualFirstEnabled by transportPrefs.manualFirstDeductionsEnabledFlow.collectAsState(initial = false)
     val manualMorningDate by transportPrefs.manualCommuteDeductionDateFlow(TripPeriod.MORNING).collectAsState(initial = "")
@@ -198,6 +219,94 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
                 value = formatBalance(fareSettings.totalDailyDeduction)
             )
         }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            border = BorderStroke(1.dp, RouteZarCardBorder),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Event Log",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = RouteZarBlack
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        RouteZarLogger.clearLog(context)
+                                    }
+                                    logEntries = emptyList()
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Clear", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                val text = logEntries.joinToString("\n")
+                                val clipboard = context.getSystemService(
+                                    Context.CLIPBOARD_SERVICE
+                                ) as ClipboardManager
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("RouteZAR Log", text)
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = RouteZarOrange),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Copy", fontSize = 12.sp, color = Color.White)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (logEntries.isEmpty()) {
+                    Text(
+                        text = "No events logged yet. Events appear here after the next app action.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.Gray
+                    )
+                } else {
+                    logEntries.asReversed().forEach { entry ->
+                        Text(
+                            text = entry,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (entry.contains("[AUTO]") && entry.contains("deducted=true")) {
+                                MaterialTheme.colorScheme.error
+                            } else if (entry.contains("[MIGRATION]") && entry.contains("morning") ||
+                                entry.contains("evening")
+                            ) {
+                                RouteZarOrange
+                            } else {
+                                RouteZarBlack
+                            },
+                            modifier = Modifier.padding(vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }
 

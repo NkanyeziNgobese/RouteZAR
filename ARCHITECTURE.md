@@ -63,11 +63,13 @@ This is intentionally lightweight. If screen count or back-stack requirements gr
   - shared visible-entry reversal confirmation
 - `ForecastScreen.kt`
   - full payday forecast view
+  - read-only counted-workdays calendar visualization
 - `CalendarScreen.kt`
   - calendar month navigation
-  - static 2026 holiday view
   - persisted unavailable-workday toggling for current/future scheduled workdays
   - workday/holiday/weekend/unavailable visualization
+- `Holidays.kt`
+  - shared static 2026 holiday list used by forecast and calendar surfaces
 - `DiagnosticsScreen.kt`
   - read-only manual commute status, legacy automatic guards, and fare totals
 
@@ -202,6 +204,7 @@ Defaults:
 `PaydayForecasting.calculateForecast(...)` returns:
 - observed payday
 - remaining workdays
+- counted `workdayDates`
 - projected commute cost
 - balance sufficiency
 - shortfall amount
@@ -210,7 +213,7 @@ Defaults:
 Current limitation: forecasting does not yet consider holidays, unavailable days, or planned manual trips.
 
 ## Calendar Model
-`CalendarScreen.kt` currently owns a V1 local holiday list for 2026.
+`Holidays.kt` currently owns a V1 local holiday list for 2026, shared by `CalendarScreen.kt` and `ForecastScreen.kt`.
 
 Current day semantics:
 - weekdays are scheduled workdays unless a holiday

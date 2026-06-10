@@ -6,6 +6,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-FORECAST-001 - Premium shortfall breakdown and forecast calendar view. Replaced the verbose forecast copy with a minimal numeric summary card and added a read-only calendar that marks counted workdays, holidays, today, and the observed payday.
+  Scope: Added shared `Holidays.kt`, extended `ForecastResult` with counted `workdayDates`, updated `ForecastingTest`, and refreshed RouteZAR docs; no balance mutation, DataStore key, or WorkManager behavior changed.
+
 - RZ-FORECAST-001 - Roll forecast horizon to the next payday on the payday itself. Fixed `findNextPayday` to treat today == observed payday as "already reached" by replacing `!normalizedToday.after(...)` with `normalizedToday.before(...)`, so the horizon advances to the following month's observed payday instead of returning today.
   Scope: Single-line guard change in `Forecasting.kt`; updated `ForecastingTest` to remove the stale "on payday returns same day" assertion and added three new tests covering weekday nominal payday, PREVIOUS_FRIDAY-shifted payday, and day-before regression guard. No persistence, balance, deduction, or UI copy changed.
 

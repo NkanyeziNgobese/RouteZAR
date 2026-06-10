@@ -154,6 +154,32 @@ class ForecastingTest {
         assertNull(forecast.runOutDate)
     }
 
+    @Test
+    fun calculateForecast_workdayDatesCountMatchesRemainingWorkdays() {
+        val forecast = PaydayForecasting.calculateForecast(
+            balance = 2000,
+            fareSettings = FareSettings.default(),
+            today = calendarOf(2026, 4, 27)
+        )
+
+        assertEquals(forecast.remainingWorkdays, forecast.workdayDates.size)
+    }
+
+    @Test
+    fun calculateForecast_workdayDatesContainNoWeekends() {
+        val forecast = PaydayForecasting.calculateForecast(
+            balance = 2000,
+            fareSettings = FareSettings.default(),
+            today = calendarOf(2026, 4, 27)
+        )
+        val weekendDays = setOf(
+            java.time.DayOfWeek.SATURDAY,
+            java.time.DayOfWeek.SUNDAY
+        )
+
+        assertTrue(forecast.workdayDates.none { it.dayOfWeek in weekendDays })
+    }
+
     private fun calendarOf(year: Int, month: Int, day: Int): Calendar = Calendar.getInstance().apply {
         set(Calendar.YEAR, year)
         set(Calendar.MONTH, month - 1)
