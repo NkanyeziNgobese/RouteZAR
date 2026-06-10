@@ -1,16 +1,79 @@
 package com.example.routezar
 
 import android.content.Context
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import java.time.Duration
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
 
 object WorkScheduler {
-    private const val MORNING_WORK_NAME = "MorningDeduction"
-    private const val EVENING_WORK_NAME = "EveningDeduction"
+    private const val MORNING_WORK_NAME = "MorningReminder"
+    private const val EVENING_WORK_NAME = "EveningReminder"
 
     fun cancelDeductions(context: Context) {
         val workManager = WorkManager.getInstance(context)
-        workManager.cancelUniqueWork(MORNING_WORK_NAME)
-        workManager.cancelUniqueWork(EVENING_WORK_NAME)
+        // Keep these for backward compatibility with old versions that might have scheduled them
+        workManager.cancelUniqueWork("MorningDeduction")
+        workManager.cancelUniqueWork("EveningDeduction")
+    }
+
+    fun scheduleCommuteReminders(context: Context, morningTime: String, eveningTime: String, enabled: Boolean) {
+        val workManager = WorkManager.getInstance(context)
+        
+        if (!enabled) {
+            workManager.cancelUniqueWork(MORNING_WORK_NAME)
+            workManager.cancelUniqueWork(EVENING_WORK_NAME)
+            return
+        }
+
+        scheduleReminder(context, MORNING_WORK_NAME, morningTime, TripPeriod.MORNING)
+        scheduleReminder(context, EVENING_WORK_NAME, eveningTime, TripPeriod.EVENING)
+    }
+
+    suspend fun scheduleCommuteReminders(context: Context) {
+        val prefs = TransportPreferences(context)
+        scheduleCommuteReminders(
+            context = context,
+            morningTime = prefs.morningReminderTimeFlow.first(),
+            eveningTime = prefs.eveningReminderTimeFlow.first(),
+            enabled = prefs.remindersEnabledFlow.first()
+        )
+    }
+
+    private fun scheduleReminder(context: Context, workName: String, timeStr: String, period: TripPeriod) {
+        val workManager = WorkManager.getInstance(context)
+        val targetTime = try { LocalTime.parse(timeStr) } catch (e: Exception) { 
+            if (period == TripPeriod.MORNING) LocalTime.of(8, 0) else LocalTime.of(17, 30)
+        }
+        val now = LocalDateTime.now()
+        var targetDateTime = LocalDateTime.of(now.toLocalDate(), targetTime)
+
+        if (targetDateTime.isBefore(now)) {
+            targetDateTime = targetDateTime.plusDays(1)
+        }
+
+        val delay = Duration.between(now, targetDateTime)
+
+        val data = Data.Builder()
+            .putString("period", period.name)
+            .build()
+
+        val workRequest = OneTimeWorkRequestBuilder<ReminderWorker>()
+            .setInitialDelay(delay.toMillis(), TimeUnit.MILLISECONDS)
+            .setInputData(data)
+            .addTag("reminder")
+            .build()
+
+        workManager.enqueueUniqueWork(
+            workName,
+            ExistingWorkPolicy.REPLACE,
+            workRequest
+        )
     }
 
     @Deprecated(

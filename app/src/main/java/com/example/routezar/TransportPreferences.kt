@@ -68,6 +68,9 @@ class TransportPreferences(private val context: Context) {
         val FARE_SETTINGS_JSON_KEY = stringPreferencesKey("fare_settings_json")
         val MANUAL_TRIPS_JSON_KEY = stringPreferencesKey("manual_trips_json")
         val CALENDAR_UNAVAILABLE_DATES_KEY = stringSetPreferencesKey("calendar_unavailable_dates")
+        val REMINDERS_ENABLED_KEY = booleanPreferencesKey("reminders_enabled")
+        val MORNING_REMINDER_TIME_KEY = stringPreferencesKey("morning_reminder_time")
+        val EVENING_REMINDER_TIME_KEY = stringPreferencesKey("evening_reminder_time")
     }
 
     private val preferencesFlow: Flow<Preferences> = context.dataStore.data.catch { exception ->
@@ -104,6 +107,18 @@ class TransportPreferences(private val context: Context) {
 
     val manualFirstDeductionsEnabledFlow: Flow<Boolean> = preferencesFlow.map { preferences ->
         preferences[MANUAL_FIRST_DEDUCTIONS_ENABLED_KEY] ?: false
+    }
+
+    val remindersEnabledFlow: Flow<Boolean> = preferencesFlow.map { preferences ->
+        preferences[REMINDERS_ENABLED_KEY] ?: false
+    }
+
+    val morningReminderTimeFlow: Flow<String> = preferencesFlow.map { preferences ->
+        preferences[MORNING_REMINDER_TIME_KEY] ?: "08:00"
+    }
+
+    val eveningReminderTimeFlow: Flow<String> = preferencesFlow.map { preferences ->
+        preferences[EVENING_REMINDER_TIME_KEY] ?: "17:30"
     }
 
     /**
@@ -409,7 +424,8 @@ class TransportPreferences(private val context: Context) {
      *       * legacy `last_<period>_date == today` (stale automatic guard fired today).
      */
     suspend fun recordNextManualCommuteLegDeduction(
-        date: LocalDate = LocalDate.now()
+        date: LocalDate = LocalDate.now(),
+        requiredPeriod: TripPeriod? = null
     ): ManualCommuteLegDeductionResult {
         val dayKey = DeductionDayKey.from(date)
         var result = ManualCommuteLegDeductionResult(
@@ -464,6 +480,14 @@ class TransportPreferences(private val context: Context) {
                 result = result.copy(
                     updatedBalance = currentBalance,
                     outcome = outcome
+                )
+                return@edit
+            }
+
+            if (requiredPeriod != null && nextLeg.period != requiredPeriod) {
+                result = result.copy(
+                    updatedBalance = currentBalance,
+                    outcome = ManualCommuteLegDeductionOutcome.REQUESTED_PERIOD_NOT_NEXT
                 )
                 return@edit
             }
@@ -790,6 +814,24 @@ class TransportPreferences(private val context: Context) {
         return didDeduct
     }
 
+    suspend fun saveRemindersEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[REMINDERS_ENABLED_KEY] = enabled
+        }
+    }
+
+    suspend fun saveMorningReminderTime(time: String) {
+        context.dataStore.edit { preferences ->
+            preferences[MORNING_REMINDER_TIME_KEY] = time
+        }
+    }
+
+    suspend fun saveEveningReminderTime(time: String) {
+        context.dataStore.edit { preferences ->
+            preferences[EVENING_REMINDER_TIME_KEY] = time
+        }
+    }
+
     private fun lastDeductionDateKey(type: TripPeriod): Preferences.Key<String> = when (type) {
         TripPeriod.MORNING -> LAST_MORNING_DEDUCTION_DATE_KEY
         TripPeriod.EVENING -> LAST_EVENING_DEDUCTION_DATE_KEY
@@ -891,7 +933,8 @@ enum class ManualCommuteLegDeductionOutcome {
     DEDUCTED,
     ALREADY_COMPLETE_TODAY,
     LEGACY_AUTOMATIC_ALREADY_DEDUCTED,
-    NO_ENABLED_LEGS
+    NO_ENABLED_LEGS,
+    REQUESTED_PERIOD_NOT_NEXT
 }
 
 data class ManualCommuteLegDeductionResult(

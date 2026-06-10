@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -33,8 +35,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private data class TripLegDraft(
     val fareInput: String,
@@ -150,13 +155,17 @@ private fun List<TripLegDraft>.toTripLegsOrNull(): List<TripLeg>? {
 @Composable
 fun SettingsScreen(
     onNavigateBack: () -> Unit,
-    onNavigateToDiagnostics: () -> Unit
+    onNavigateToDiagnostics: () -> Unit,
+    onRequestNotificationPermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { TransportPreferences(context) }
     val coroutineScope = rememberCoroutineScope()
 
     val storedSettings by prefs.fareSettingsFlow.collectAsState(initial = FareSettings.default())
+    val remindersEnabled by prefs.remindersEnabledFlow.collectAsState(initial = false)
+    val morningReminderTime by prefs.morningReminderTimeFlow.collectAsState(initial = "08:00")
+    val eveningReminderTime by prefs.eveningReminderTimeFlow.collectAsState(initial = "17:30")
 
     var draft by remember(storedSettings) {
         mutableStateOf(FareSettingsDraft.from(storedSettings))
@@ -290,6 +299,36 @@ fun SettingsScreen(
                     }
                 )
             }
+            
+            item {
+                NotificationSettingsSection(
+                    enabled = remindersEnabled,
+                    morningTime = morningReminderTime,
+                    eveningTime = eveningReminderTime,
+                    onEnabledChange = { enabled ->
+                        coroutineScope.launch {
+                            prefs.saveRemindersEnabled(enabled)
+                            WorkScheduler.scheduleCommuteReminders(context, morningReminderTime, eveningReminderTime, enabled)
+                            if (enabled) {
+                                onRequestNotificationPermission()
+                            }
+                        }
+                    },
+                    onMorningTimeChange = { time ->
+                        coroutineScope.launch {
+                            prefs.saveMorningReminderTime(time)
+                            WorkScheduler.scheduleCommuteReminders(context, time, eveningReminderTime, remindersEnabled)
+                        }
+                    },
+                    onEveningTimeChange = { time ->
+                        coroutineScope.launch {
+                            prefs.saveEveningReminderTime(time)
+                            WorkScheduler.scheduleCommuteReminders(context, morningReminderTime, time, remindersEnabled)
+                        }
+                    }
+                )
+            }
+
             item {
                 Text(
                     text = "Commute Controls",
@@ -308,6 +347,154 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NotificationSettingsSection(
+    enabled: Boolean,
+    morningTime: String,
+    eveningTime: String,
+    onEnabledChange: (Boolean) -> Unit,
+    onMorningTimeChange: (String) -> Unit,
+    onEveningTimeChange: (String) -> Unit
+) {
+    var showMorningPicker by remember { mutableStateOf(false) }
+    var showEveningPicker by remember { mutableStateOf(false) }
+
+    Column {
+        Text(
+            text = "Notifications",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = RouteZarBlack,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            border = BorderStroke(1.dp, RouteZarCardBorder)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Notifications, contentDescription = null, tint = RouteZarOrange)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Commute Reminders", fontWeight = FontWeight.Bold)
+                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = onEnabledChange,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = RouteZarOrange
+                        )
+                    )
+                }
+
+                if (enabled) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    
+                    TimeRow(
+                        label = "Morning Reminder",
+                        time = morningTime,
+                        onClick = { showMorningPicker = true }
+                    )
+                    
+                    Spacer(modifier = Modifier.height(12.dp))
+                    
+                    TimeRow(
+                        label = "Afternoon Reminder",
+                        time = eveningTime,
+                        onClick = { showEveningPicker = true }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showMorningPicker) {
+        TimePickerDialog(
+            initialTime = morningTime,
+            onDismiss = { showMorningPicker = false },
+            onTimeSelected = { 
+                onMorningTimeChange(it)
+                showMorningPicker = false
+            }
+        )
+    }
+
+    if (showEveningPicker) {
+        TimePickerDialog(
+            initialTime = eveningTime,
+            onDismiss = { showEveningPicker = false },
+            onTimeSelected = { 
+                onEveningTimeChange(it)
+                showEveningPicker = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun TimeRow(
+    label: String,
+    time: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = onClick) {
+            Text(time, fontWeight = FontWeight.Bold, color = RouteZarOrange)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimePickerDialog(
+    initialTime: String,
+    onDismiss: () -> Unit,
+    onTimeSelected: (String) -> Unit
+) {
+    val initialTimeParts = initialTime.split(":")
+    val state = rememberTimePickerState(
+        initialHour = initialTimeParts.getOrNull(0)?.toIntOrNull() ?: 8,
+        initialMinute = initialTimeParts.getOrNull(1)?.toIntOrNull() ?: 0,
+        is24Hour = true
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = {
+                val formattedTime = String.format(Locale.US, "%02d:%02d", state.hour, state.minute)
+                onTimeSelected(formattedTime)
+            }) {
+                Text("OK", color = RouteZarOrange)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = Color.Gray)
+            }
+        },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                TimePicker(state = state)
+            }
+        }
+    )
 }
 
 @Composable

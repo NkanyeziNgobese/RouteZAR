@@ -1,12 +1,15 @@
 package com.example.routezar
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import java.time.DayOfWeek
@@ -20,11 +23,19 @@ class ReminderWorker(
 
     override suspend fun doWork(): Result {
         val prefs = TransportPreferences(context)
+        if (!prefs.remindersEnabledFlow.first()) {
+            return Result.success()
+        }
         
+        val periodName = inputData.getString("period") ?: return Result.failure()
+        val period = runCatching { TripPeriod.valueOf(periodName) }.getOrNull()
+            ?: return Result.failure()
+
         // 1. Only weekdays
         val today = LocalDate.now()
         val dayOfWeek = today.dayOfWeek
         if (dayOfWeek == DayOfWeek.SATURDAY || dayOfWeek == DayOfWeek.SUNDAY) {
+            rescheduleNext(prefs)
             return Result.success()
         }
 
@@ -32,25 +43,34 @@ class ReminderWorker(
         val progress = prefs.manualCommuteLegProgressForTodayFlow.first()
         val legacyLocked = prefs.legacyLockedCommutePeriodsForTodayFlow.first()
         
-        val period = inputData.getString("period")?.let { TripPeriod.valueOf(it) } ?: return Result.failure()
-        
-        // If the whole period is locked, or if there's any progress for this period, don't notify.
-        // Simplified: if nextLeg for this period is null or belongs to another period, we might be done.
-        // Actually, let's check specifically if this period has any legs left.
         val fareSettings = prefs.fareSettingsFlow.first()
         val nextLeg = ManualCommuteDayPlanner.nextLeg(fareSettings, progress, legacyLocked)
         
-        if (nextLeg == null || nextLeg.period != period) {
-            // Already done with this period or no enabled legs for it.
-            return Result.success()
+        if (nextLeg != null && nextLeg.period == period) {
+            showNotification(period)
         }
 
-        showNotification(period)
+        // Always reschedule for the next day
+        rescheduleNext(prefs)
         
         return Result.success()
     }
 
+    private suspend fun rescheduleNext(prefs: TransportPreferences) {
+        val enabled = prefs.remindersEnabledFlow.first()
+        if (!enabled) return
+
+        WorkScheduler.scheduleCommuteReminders(context)
+    }
+
     private fun showNotification(period: TripPeriod) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
         val channelId = "commute_reminders"
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -83,13 +103,13 @@ class ReminderWorker(
         val text = "Don't forget to log your ${period.name.lowercase()} trip!"
 
         val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_launcher_foreground) // Use a better icon if available
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .addAction(0, "Log Trip", logPendingIntent)
+            .addAction(android.R.drawable.ic_menu_edit, "Log Trip", logPendingIntent)
             .build()
 
         notificationManager.notify(period.ordinal, notification)

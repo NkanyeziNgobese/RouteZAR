@@ -6,6 +6,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-NOTIFICATIONS-001 - Scheduled commute reminder notifications. Added Settings controls for enabling commute reminders, configurable Morning/Afternoon reminder times, Android 13+ notification permission prompting, and WorkManager one-time reminder scheduling.
+  Scope: Added reminder DataStore keys/flows, `ReminderWorker` weekday/next-leg notification checks, a period-scoped notification action through the existing manual commute deduction boundary, manifest notification/receiver wiring, and focused instrumented tests for reminder persistence and period-safe deduction.
+
 - RZ-FORECAST-001 - Premium shortfall breakdown and forecast calendar view. Replaced the verbose forecast copy with a minimal numeric summary card and added a read-only calendar that marks counted workdays, holidays, today, and the observed payday.
   Scope: Added shared `Holidays.kt`, extended `ForecastResult` with counted `workdayDates`, updated `ForecastingTest`, and refreshed RouteZAR docs; no balance mutation, DataStore key, or WorkManager behavior changed.
 

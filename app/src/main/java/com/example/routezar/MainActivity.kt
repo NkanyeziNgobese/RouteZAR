@@ -1,9 +1,13 @@
 package com.example.routezar
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,13 +19,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -57,19 +61,32 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import java.text.DecimalFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 
 class MainActivity : ComponentActivity() {
+
+    private val requestPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        if (isGranted) {
+            RouteZarLogger.log(this, "PERM", "POST_NOTIFICATIONS granted")
+        } else {
+            RouteZarLogger.log(this, "PERM", "POST_NOTIFICATIONS denied")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val prefs = TransportPreferences(this)
         lifecycleScope.launch {
-            val prefs = TransportPreferences(this@MainActivity)
             // INVARIANT: startup code must never write to balance.
             // Any unconditional balance write here will silently reset the user's real balance.
             // Use TransportPreferences.forceSetBalance only in tests or one-time migrations,
@@ -79,6 +96,13 @@ class MainActivity : ComponentActivity() {
                 "App started. today=${DeductionDayKey.today()}"
             )
             prefs.migrateManualFirstDeductionsIfNeeded()
+
+            // Check if reminders are enabled and we need permission
+            val remindersEnabled = prefs.remindersEnabledFlow.first()
+            if (remindersEnabled) {
+                checkAndRequestNotificationPermission()
+                WorkScheduler.scheduleCommuteReminders(this@MainActivity)
+            }
         }
 
         // Manual-first mode: cancel any unique periodic deduction work left by older installs.
@@ -100,7 +124,8 @@ class MainActivity : ComponentActivity() {
                     )
                     "settings" -> SettingsScreen(
                         onNavigateBack = { currentScreen = "home" },
-                        onNavigateToDiagnostics = { currentScreen = "diagnostics" }
+                        onNavigateToDiagnostics = { currentScreen = "diagnostics" },
+                        onRequestNotificationPermission = { checkAndRequestNotificationPermission() }
                     )
                     "recent_trips" -> RecentTripsScreen(onNavigateBack = { currentScreen = "home" })
                     "forecast" -> ForecastScreen(onNavigateBack = { currentScreen = "home" })
@@ -112,6 +137,16 @@ class MainActivity : ComponentActivity() {
                         onTripSaved = { currentScreen = "home" }
                     )
                 }
+            }
+        }
+    }
+
+    private fun checkAndRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }
@@ -555,6 +590,7 @@ private fun ManualCommuteLegDeductionResult.toHomeMessage(): String = when (outc
         "Today's commute already has a deduction recorded."
     ManualCommuteLegDeductionOutcome.NO_ENABLED_LEGS ->
         "No enabled commute legs configured."
+    ManualCommuteLegDeductionOutcome.REQUESTED_PERIOD_NOT_NEXT -> "That commute period is not ready to deduct yet."
 }
 
 private fun ManualCommuteLegReversalResult.toHomeMessage(): String = when (outcome) {

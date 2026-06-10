@@ -11,7 +11,7 @@ This file is the durable handoff for RouteZAR work.
 - As of May 25, 2026, RouteZAR also treats GPT-5.5 as a premium model relative to GPT-5.4 and Sonnet 4.6, based on current official OpenAI pricing.
 
 ## Current Snapshot
-- RouteZAR is a local-first Android commute-balance app built with Kotlin, Jetpack Compose, DataStore Preferences, and legacy WorkManager cleanup.
+- RouteZAR is a local-first Android commute-balance app built with Kotlin, Jetpack Compose, DataStore Preferences, WorkManager commute reminders, and legacy WorkManager cleanup.
 - The app tracks a stored transport balance, configurable morning/evening fare legs, manual once-off trips, explicit manual morning/evening commute deductions, recent trips, payday forecasting, commute diagnostics, and a calendar with persisted unavailable workdays.
 - The canonical persisted balance lives in DataStore under the `transport_prefs` store. Startup must not seed or overwrite balance.
 - The main navigation is in-memory inside `MainActivity` with screens keyed as `home`, `settings`, `recent_trips`, `forecast`, `diagnostics`, and `calendar`.
@@ -30,8 +30,15 @@ This file is the durable handoff for RouteZAR work.
   - editable morning and evening fare legs
   - per-leg enabled/disabled switches
   - computed morning, evening, and daily totals
+  - optional commute reminder notifications with configurable Morning and Afternoon reminder times
   - manual commute note
   - Commute Status entry
+- Scheduled commute reminders:
+  - Users can enable or disable reminders from Settings; defaults are disabled, Morning `08:00`, and Afternoon `17:30`.
+  - Enabling reminders requests Android 13+ `POST_NOTIFICATIONS` permission from `MainActivity`.
+  - `WorkScheduler.scheduleCommuteReminders(...)` schedules one-time WorkManager jobs with initial delays, and `ReminderWorker` reschedules while reminders remain enabled.
+  - `ReminderWorker` only shows notifications on weekdays and only when the next undeducted commute leg belongs to the reminder period.
+  - The notification "Log Trip" action routes through `LogTripReceiver`, which records only when the requested period is the next eligible period, using the existing manual commute mutation path.
 - Manual commute deductions:
   - App startup cancels legacy `MorningDeduction` and `EveningDeduction` WorkManager jobs.
   - `DeductionWorker` is a compatibility no-op so stale work cannot subtract balance.
@@ -66,7 +73,8 @@ This file is the durable handoff for RouteZAR work.
 - App startup may migrate legacy keys, but must never write the balance unconditionally.
 - Every balance mutation must be atomic inside one `DataStore.edit` block.
 - `forceSetBalance(...)` is test/migration-only and must stay internal.
-- WorkManager must not deduct balance. It remains only for legacy cancellation and stale-worker no-op compatibility.
+- WorkManager must not deduct balance. It remains for legacy cancellation/stale-worker no-op compatibility and for reminder notification delivery only.
+- Reminder notification actions may deduct through `LogTripReceiver`, but only via the existing period-guarded manual commute mutation boundary.
 - Manual commute deductions are visible as morning/evening period-level history records, not per-leg transaction history.
 - Skip Deductions Today is legacy state and no longer has a Settings UI in manual-first mode.
 - Manual trips and manual commute deductions are separate concepts even though Recent Trips displays both. A planned manual trip must not imply that commute deductions should run. Planning a trip on a weekend, holiday, or unavailable day deducts only the trip amount and never writes Morning/Evening manual commute state.
@@ -74,12 +82,14 @@ This file is the durable handoff for RouteZAR work.
 - Calendar holidays are currently a static 2026 local list in `Holidays.kt`.
 
 ## Important Implementation Notes
-- `MainActivity.kt` owns app startup, in-memory screen switching, theme colors, Home UI, top-up dialog, immediate Add Trip dialog, same-day Morning/Evening manual commute controls, and legacy deduction work cancellation.
+- `MainActivity.kt` owns app startup, in-memory screen switching, Android 13+ notification permission requests, theme colors, Home UI, top-up dialog, immediate Add Trip dialog, same-day Morning/Evening manual commute controls, and legacy deduction work cancellation.
 - `TransportPreferences.kt` owns DataStore access, balance mutations, fare settings persistence, visible manual-history persistence, manual commute deduction state, calendar unavailable-day persistence, manual-first migration, legacy skip cleanup, and stale automatic deduction guards.
+- `ReminderWorker.kt` owns weekday reminder notification display and rescheduling; it never mutates balance.
+- `LogTripReceiver.kt` owns notification action handling and delegates period-safe commute logging to `TransportPreferences`.
 - `FareSettings.kt` owns fare-leg models, default fare legs, trip-period IDs, total calculation, and JSON serialization.
 - `ManualTrip.kt` owns manual-trip draft validation, visible manual-history models, and JSON serialization.
 - `DeductionWorker.kt` is now a compatibility no-op for stale WorkManager jobs from older app versions.
-- `WorkScheduler.kt` cancels unique legacy morning and evening deduction work.
+- `WorkScheduler.kt` cancels unique legacy morning and evening deduction work and schedules one-time Morning/Afternoon commute reminder work.
 - `Forecasting.kt` owns payday policy and pure forecasting calculations.
 - `ForecastScreen.kt` owns the payday forecast UI, including the read-only counted-workdays calendar view.
 - `CalendarScreen.kt` owns the calendar UI and DataStore-backed unavailable-day toggling.

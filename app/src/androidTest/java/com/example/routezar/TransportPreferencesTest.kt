@@ -125,6 +125,22 @@ class TransportPreferencesTest {
     }
 
     @Test
+    fun reminderSettings_defaultAndPersistedValues() = runBlocking {
+        assertFalse(transportPrefs.remindersEnabledFlow.first())
+        assertEquals("08:00", transportPrefs.morningReminderTimeFlow.first())
+        assertEquals("17:30", transportPrefs.eveningReminderTimeFlow.first())
+
+        transportPrefs.saveRemindersEnabled(true)
+        transportPrefs.saveMorningReminderTime("07:45")
+        transportPrefs.saveEveningReminderTime("18:05")
+
+        val reloadedPrefs = TransportPreferences(context)
+        assertTrue(reloadedPrefs.remindersEnabledFlow.first())
+        assertEquals("07:45", reloadedPrefs.morningReminderTimeFlow.first())
+        assertEquals("18:05", reloadedPrefs.eveningReminderTimeFlow.first())
+    }
+
+    @Test
     fun recordManualTrip_preservesPlannedServiceDateKey() = runBlocking {
         transportPrefs.forceSetBalance(500)
         val plannedDate = LocalDate.of(2026, 6, 1)
@@ -441,6 +457,31 @@ class TransportPreferencesTest {
         // Per-leg deduction must be the only balance write per call (R22, not R44).
         assertEquals(478, balanceAfterFirst)
         assertEquals(1, transportPrefs.manualTripsFlow.first().size)
+    }
+
+    @Test
+    fun recordNextLeg_requiredPeriodDoesNotDeductWrongPeriod() = runBlocking {
+        transportPrefs.forceSetBalance(500)
+        val weekday = LocalDate.now()
+
+        val blocked = transportPrefs.recordNextManualCommuteLegDeduction(
+            date = weekday,
+            requiredPeriod = TripPeriod.EVENING
+        )
+
+        assertFalse(blocked.didDeduct)
+        assertEquals(ManualCommuteLegDeductionOutcome.REQUESTED_PERIOD_NOT_NEXT, blocked.outcome)
+        assertEquals(500, transportPrefs.balanceFlow.first())
+        assertTrue(transportPrefs.manualTripsFlow.first().isEmpty())
+
+        val allowed = transportPrefs.recordNextManualCommuteLegDeduction(
+            date = weekday,
+            requiredPeriod = TripPeriod.MORNING
+        )
+
+        assertTrue(allowed.didDeduct)
+        assertEquals(TripPeriod.MORNING, allowed.legRef?.period)
+        assertEquals(478, transportPrefs.balanceFlow.first())
     }
 
     @Test

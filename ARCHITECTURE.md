@@ -15,7 +15,7 @@ This file is the live architecture map for RouteZAR internals.
 - Main activity: `app/src/main/java/com/example/routezar/MainActivity.kt`
 - UI toolkit: Jetpack Compose with Material 3
 - Persistence: AndroidX DataStore Preferences
-- Background automation: AndroidX WorkManager remains only to cancel/no-op legacy deduction work
+- Background automation: AndroidX WorkManager schedules commute reminder notifications and cancels/no-ops legacy deduction work
 - Tests:
   - JVM unit tests under `app/src/test/java/com/example/routezar/`
   - Instrumented tests under `app/src/androidTest/java/com/example/routezar/`
@@ -47,6 +47,7 @@ This is intentionally lightweight. If screen count or back-stack requirements gr
 - `MainActivity.kt`
   - app startup
   - edge-to-edge setup
+  - Android 13+ notification permission requests for commute reminders
   - cancellation of legacy automatic deduction WorkManager jobs
   - in-memory screen switching
   - `RouteZARTheme`
@@ -56,8 +57,16 @@ This is intentionally lightweight. If screen count or back-stack requirements gr
   - same-day manual Morning/Evening commute deduction controls
 - `SettingsScreen.kt`
   - fare settings editor
+  - commute reminder enable switch and Morning/Afternoon reminder time pickers
   - manual commute note
   - commute status entry point
+- `ReminderWorker.kt`
+  - weekday-only commute reminder notification checks
+  - high-priority reminder notification channel creation
+  - rescheduling one-time reminder work while reminders remain enabled
+- `LogTripReceiver.kt`
+  - notification "Log Trip" action handling
+  - period-scoped delegation to the existing manual commute deduction mutation path
 - `RecentTripsScreen.kt`
   - visible manual-history list for once-off trips and manual commute deductions
   - shared visible-entry reversal confirmation
@@ -104,8 +113,11 @@ Current preference keys:
 - `fare_settings_json`
 - `manual_trips_json`
 - `calendar_unavailable_dates`
+- `reminders_enabled`
+- `morning_reminder_time`
+- `evening_reminder_time`
 
-Missing `balance` defaults to `0`. Missing or blank fare settings default to `FareSettings.default()`. Missing manual history defaults to an empty list. Missing `calendar_unavailable_dates` defaults to an empty string set.
+Missing `balance` defaults to `0`. Missing or blank fare settings default to `FareSettings.default()`. Missing manual history defaults to an empty list. Missing `calendar_unavailable_dates` defaults to an empty string set. Missing reminder settings default to disabled, Morning `08:00`, and Afternoon `17:30`.
 
 ## Balance Mutation Boundary
 The stored balance is the app's authoritative money state.
@@ -116,6 +128,7 @@ Approved balance mutation paths:
 - `reverseManualHistoryEntry(entryId)` for visible manual-history refund plus record removal
 - `reverseManualTrip(tripId)` for legacy manual trip refund compatibility; delegates to visible-history reversal
 - `recordNextManualCommuteLegDeduction(date)` for one-leg-at-a-time same-day commute deductions following the configured Morning-then-Evening order
+- `recordNextManualCommuteLegDeduction(date, requiredPeriod)` for notification actions that must not deduct a leg from the wrong reminder period
 - `reverseLatestManualCommuteLegDeductionForToday(date)` for same-day per-leg commute undo (with legacy period-level fallback for upgraded installs)
 - `applyRecurringDeductionIfEligible(type, date)` for legacy compatibility only; production manual-first mode no-ops this path
 - `revertRecurringDeductionsForToday(periods)` for legacy automatic recovery compatibility only
@@ -162,6 +175,10 @@ Once-off trips planned through the calendar persist their intended date in the s
 ## Manual Commute Deduction Model
 RouteZAR no longer schedules background commute deductions. App startup calls `WorkScheduler.cancelDeductions(context)` to cancel unique work named `MorningDeduction` and `EveningDeduction`, then runs `migrateManualFirstDeductionsIfNeeded()` to enable manual-first mode without touching balance.
 
+Commute reminders are separate from automatic deductions. `WorkScheduler.scheduleCommuteReminders(...)` schedules one-time `ReminderWorker` jobs named `MorningReminder` and `EveningReminder` with calculated initial delays from the stored reminder times. `ReminderWorker` never mutates balance: it checks reminders are enabled, checks Monday-Friday, reads today's per-leg progress plus legacy locks, and only displays a notification when the next eligible leg belongs to the reminder period. After each run it reschedules while reminders remain enabled.
+
+The reminder notification's "Log Trip" action is handled by `LogTripReceiver`, not by WorkManager. It delegates to `recordNextManualCommuteLegDeduction(requiredPeriod = period)` so the existing DataStore transaction, same-day idempotency, visible history insert, and balance mutation boundary remain authoritative. If the requested period is not the next eligible period, no balance mutation is performed.
+
 Manual commute deductions are now per-leg. Home renders exactly one actionable row for the next enabled leg, or a "complete for today" state once every enabled leg has been deducted today.
 
 Leg sequence:
@@ -170,6 +187,7 @@ Leg sequence:
 
 Mutation API:
 - `recordNextManualCommuteLegDeduction(date)` deducts only the next enabled leg, prepends a per-leg visible history entry to `manual_trips_json` (with `legIndex` and `source` set to `MORNING_COMMUTE` / `EVENING_COMMUTE`), appends the leg to today's progress list, and clears the matching legacy reverted-date guard so the user can re-deduct after a refund.
+- `recordNextManualCommuteLegDeduction(date, requiredPeriod)` uses the same transaction but no-ops if the next eligible leg is not in the requested period.
 - `reverseLatestManualCommuteLegDeductionForToday(date)` refunds only the most recently deducted leg, removes its history entry, and drops it from today's progress list. If there is no per-leg progress for today but a legacy `manual_<period>_date == today` exists (pre-per-leg install upgraded today), it falls back to refunding that legacy period state.
 
 Per-day persistence keys:
@@ -186,10 +204,20 @@ Visible history consistency:
 
 The legacy keys `manual_<period>_date`, `manual_<period>_amount`, and `manual_<period>_history_id` are read-only inputs to the per-leg flow now. They are only written by the deprecated period-level seed used in tests and by older app versions; new per-leg deductions never write to them.
 
+## Reminder Settings
+
+Reminder persistence is owned by `TransportPreferences`:
+- `remindersEnabledFlow` defaults to `false`
+- `morningReminderTimeFlow` defaults to `08:00`
+- `eveningReminderTimeFlow` defaults to `17:30`
+- `saveRemindersEnabled(...)`, `saveMorningReminderTime(...)`, and `saveEveningReminderTime(...)` write these settings without touching balance
+
+`SettingsScreen` owns the Notifications section. Enabling reminders schedules WorkManager reminders and asks `MainActivity` to request `POST_NOTIFICATIONS` on Android 13+. Changing either reminder time immediately reschedules when reminders are enabled.
+
 ## Legacy Automatic Containment
 `DeductionWorker` remains only so WorkManager can instantiate stale work from older app versions. Its `doWork()` immediately returns success and never calls a balance mutation.
 
-`WorkScheduler.scheduleDeductions(context)` is deprecated and delegates to cancellation. The surviving `applyRecurringDeductionIfEligible(type, date)` compatibility path no-ops when `manual_first_deductions_enabled` is true or when a same-day manual commute period already exists. Legacy last-deduction keys are preserved so a same-day automatic deduction from before upgrade can block a duplicate manual deduction.
+`WorkScheduler.scheduleDeductions(context)` is deprecated and delegates to cancellation. `WorkScheduler.cancelDeductions(context)` only cancels legacy deduction work names, not reminder notification work. The surviving `applyRecurringDeductionIfEligible(type, date)` compatibility path no-ops when `manual_first_deductions_enabled` is true or when a same-day manual commute period already exists. Legacy last-deduction keys are preserved so a same-day automatic deduction from before upgrade can block a duplicate manual deduction.
 
 Legacy skip keys are cleared by the manual-first migration and are no longer exposed in Settings. Legacy automatic recovery code remains as compatibility surface, but the Settings UI no longer presents automatic recovery controls.
 
