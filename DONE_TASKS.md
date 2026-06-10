@@ -6,6 +6,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-TESTING-001 - JUnit 5 parameterized test harness. Added JUnit Jupiter 5.10.2 (api, params, engine, vintage engine, platform-launcher) to `app/build.gradle.kts` with `useJUnitPlatform()` so existing JUnit 4 tests continue running alongside new Jupiter tests.
+  Scope: Three new test files cover all 12 months of the 2026 payday calendar (`ForecastingParameterizedTest`), extended amount-validation edge cases and all trip types (`ManualTripValidationParameterizedTest`), and weekday/weekend detection plus ISO key format across multiple months (`DeductionDayKeyParameterizedTest`). All 82 JVM unit tests pass; no production code or instrumented tests changed.
+
 - RZ-NOTIFICATIONS-001 - Scheduled commute reminder notifications. Added Settings controls for enabling commute reminders, configurable Morning/Afternoon reminder times, Android 13+ notification permission prompting, and WorkManager one-time reminder scheduling.
   Scope: Added reminder DataStore keys/flows, `ReminderWorker` weekday/next-leg notification checks, a period-scoped notification action through the existing manual commute deduction boundary, manifest notification/receiver wiring, and focused instrumented tests for reminder persistence and period-safe deduction.
 
