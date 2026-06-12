@@ -6,6 +6,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-NOTIFY-001 - Fix notifications only firing when app is open. Root cause: `WorkScheduler.scheduleReminder` used `ExistingWorkPolicy.REPLACE` unconditionally, so every `MainActivity.onCreate` call cancelled a pending (possibly Doze-delayed) reminder and pushed it to the next day.
+  Fix: `scheduleReminder` now takes an explicit `policy` param. The suspend overload (MainActivity startup + ReminderWorker re-schedule) passes `KEEP` so pending jobs are never cancelled by app opens. The non-suspend overload (SettingsScreen, user changed reminder time) continues to pass `REPLACE` to update the schedule. `WorkScheduler.kt` only — no other files changed.
+
 - RZ-TESTING-001 - JUnit 5 parameterized test harness. Added JUnit Jupiter 5.10.2 (api, params, engine, vintage engine, platform-launcher) to `app/build.gradle.kts` with `useJUnitPlatform()` so existing JUnit 4 tests continue running alongside new Jupiter tests.
   Scope: Three new test files cover all 12 months of the 2026 payday calendar (`ForecastingParameterizedTest`), extended amount-validation edge cases and all trip types (`ManualTripValidationParameterizedTest`), and weekday/weekend detection plus ISO key format across multiple months (`DeductionDayKeyParameterizedTest`). All 82 JVM unit tests pass; no production code or instrumented tests changed.
 

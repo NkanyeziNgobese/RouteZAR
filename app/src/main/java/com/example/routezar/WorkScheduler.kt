@@ -31,23 +31,28 @@ object WorkScheduler {
             return
         }
 
-        scheduleReminder(context, MORNING_WORK_NAME, morningTime, TripPeriod.MORNING)
-        scheduleReminder(context, EVENING_WORK_NAME, eveningTime, TripPeriod.EVENING)
+        scheduleReminder(context, MORNING_WORK_NAME, morningTime, TripPeriod.MORNING, ExistingWorkPolicy.REPLACE)
+        scheduleReminder(context, EVENING_WORK_NAME, eveningTime, TripPeriod.EVENING, ExistingWorkPolicy.REPLACE)
     }
 
+    // Called from MainActivity startup and ReminderWorker re-schedule.
+    // Uses KEEP so opening the app does not cancel a pending (possibly Doze-delayed) job.
     suspend fun scheduleCommuteReminders(context: Context) {
         val prefs = TransportPreferences(context)
-        scheduleCommuteReminders(
-            context = context,
-            morningTime = prefs.morningReminderTimeFlow.first(),
-            eveningTime = prefs.eveningReminderTimeFlow.first(),
-            enabled = prefs.remindersEnabledFlow.first()
-        )
+        val enabled = prefs.remindersEnabledFlow.first()
+        if (!enabled) {
+            val workManager = WorkManager.getInstance(context)
+            workManager.cancelUniqueWork(MORNING_WORK_NAME)
+            workManager.cancelUniqueWork(EVENING_WORK_NAME)
+            return
+        }
+        scheduleReminder(context, MORNING_WORK_NAME, prefs.morningReminderTimeFlow.first(), TripPeriod.MORNING, ExistingWorkPolicy.KEEP)
+        scheduleReminder(context, EVENING_WORK_NAME, prefs.eveningReminderTimeFlow.first(), TripPeriod.EVENING, ExistingWorkPolicy.KEEP)
     }
 
-    private fun scheduleReminder(context: Context, workName: String, timeStr: String, period: TripPeriod) {
+    private fun scheduleReminder(context: Context, workName: String, timeStr: String, period: TripPeriod, policy: ExistingWorkPolicy) {
         val workManager = WorkManager.getInstance(context)
-        val targetTime = try { LocalTime.parse(timeStr) } catch (e: Exception) { 
+        val targetTime = try { LocalTime.parse(timeStr) } catch (e: Exception) {
             if (period == TripPeriod.MORNING) LocalTime.of(8, 0) else LocalTime.of(17, 30)
         }
         val now = LocalDateTime.now()
@@ -69,11 +74,7 @@ object WorkScheduler {
             .addTag("reminder")
             .build()
 
-        workManager.enqueueUniqueWork(
-            workName,
-            ExistingWorkPolicy.REPLACE,
-            workRequest
-        )
+        workManager.enqueueUniqueWork(workName, policy, workRequest)
     }
 
     @Deprecated(
