@@ -24,3 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "RouteZAR"
 include(":app")
+
+include(":route")
