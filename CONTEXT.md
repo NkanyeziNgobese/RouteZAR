@@ -7,8 +7,7 @@ This file is the durable handoff for RouteZAR work.
 - `PLAN.md` tracks pending tasks only; it does not replace this context file or `ARCHITECTURE.md`.
 - RouteZAR is a single Android app repository, so root docs are both repo-level and app-local docs.
 - Planning now enforces one model per task. If review, polish, or follow-up analysis needs a different model, that work must be split into a separate task first.
-- As of May 25, 2026, RouteZAR planning treats Claude Sonnet 4.6 and GPT-5.4 as normal peer-cost model choices; Opus remains a more expensive specialist option.
-- As of May 25, 2026, RouteZAR also treats GPT-5.5 as a premium model relative to GPT-5.4 and Sonnet 4.6, based on current official OpenAI pricing.
+- The [Agent Routing guide](AGENT_ROUTING.md) owns model tiers, agent selection, and cost escalation for pending work.
 
 ## Current Snapshot
 - RouteZAR is a local-first Android commute-balance app built with Kotlin, Jetpack Compose, DataStore Preferences, WorkManager commute reminders, and legacy WorkManager cleanup.

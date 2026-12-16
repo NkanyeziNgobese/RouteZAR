@@ -6,6 +6,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-DOCS-006 - Moved agent and model routing into `AGENT_ROUTING.md` and linked it from the plan and workflow docs.
+  Set Sonnet and Terra as normal, Opus and Sol as premium, and limited Astra to justified exceptions. Updated both pending Codex tasks to Terra.
+
 - RZ-NOTIFY-001 - Fix notifications only firing when app is open. Root cause: `WorkScheduler.scheduleReminder` used `ExistingWorkPolicy.REPLACE` unconditionally, so every `MainActivity.onCreate` call cancelled a pending (possibly Doze-delayed) reminder and pushed it to the next day.
   Fix: `scheduleReminder` now takes an explicit `policy` param. The suspend overload (MainActivity startup + ReminderWorker re-schedule) passes `KEEP` so pending jobs are never cancelled by app opens. The non-suspend overload (SettingsScreen, user changed reminder time) continues to pass `REPLACE` to update the schedule. `WorkScheduler.kt` only — no other files changed.
 
