@@ -58,34 +58,9 @@ Cost-control rule:
 
 ## Pending Tasks
 
-- **RZ-ROUTE-001** - Add an isolated :route Android app using this project's SDK and Compose catalog. Keep :app and transport_prefs intact. Include a build guide and launcher.
+- **RZ-ROUTE-007** - Smoke test alarms on a physical phone. Verify both clients with the intended private Firebase project before enabling the AlgoRecall gate.
   - **Recommended Agent**: Codex
   - **Recommended Model**: GPT-5.4
-
-- **RZ-ROUTE-002** - Implement pure timed session state and JVM tests. Include standard, short and priority variants, pause, extend, skip rest, elapsed-only accounting and a separate review step.
-  - **Recommended Agent**: Codex
-  - **Recommended Model**: GPT-5.4
-
-- **RZ-ROUTE-003** - Persist session checkpoints, plan settings and daily completion in Route private storage. Test restoration, rollover and morning-only eligibility.
-  - **Recommended Agent**: Codex
-  - **Recommended Model**: GPT-5.4
-
-- **RZ-ROUTE-004** - Build Compose Today, plan editor, timer, review and history. Support exercise timing in minutes and seconds and effort entry. No laptop-side completion.
-  - **Recommended Agent**: Codex
-  - **Recommended Model**: GPT-5.4
-
-- **RZ-ROUTE-005** - Add opt-in daily afternoon alarm with acknowledgement, preparation deadline, start escalation, completion reminder and explicit override. Include reboot recovery and permission diagnostics.
-  - **Recommended Agent**: Codex
-  - **Recommended Model**: GPT-5.4
-
-- **RZ-ROUTE-006** - Supply a private, optional Firebase Realtime Database integration for a morning receipt and a read-only consumer example. Keep other habits out of the gate. No project secrets.
-  - **Recommended Agent**: Codex
-  - **Recommended Model**: GPT-5.4
-
-- **RZ-ROUTE-007** - Verify Gradle tests and debug assembly, then smoke test alarms on a physical phone. Verify both clients with the intended private Firebase project before enabling the AlgoRecall gate.
-  - **Recommended Agent**: Codex
-  - **Recommended Model**: GPT-5.4
-
 
 - **RZ-DEDUCTIONS-005** - Persistent manual commute override state and Settings UI
   - **Recommended Agent**: Codex

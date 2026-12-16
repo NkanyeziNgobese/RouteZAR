@@ -6,6 +6,19 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-ROUTE-001 - Introduced the :route application and branch-only Android checks.
+  Reuses the Gradle catalog while keeping a separate package and installation.
+- RZ-ROUTE-002 - Implemented a monotonic guided timer with Standard, Short and Priority plans.
+  Captures pauses and rest time, requires review and tests session boundaries.
+- RZ-ROUTE-003 - Added private session checkpoints and dated journal storage.
+  Timers recover paused, with separate records for completion and overrides.
+- RZ-ROUTE-004 - Added Today, plan editing, timing, confirmation, optional effort and history screens.
+  Route owns start and confirmation for both slots.
+- RZ-ROUTE-005 - Added opt-in afternoon exact alarms with preparation and completion follow-up.
+  Lock screen, audio, reboot and power management checks remain in RZ-ROUTE-007.
+- RZ-ROUTE-006 - Added optional morning-only Firebase writer, sample rules and read-only JS observer.
+  Live deployment and enabling a practice gate are separate. No AlgoRecall files changed.
+
 - RZ-NOTIFY-001 - Fix notifications only firing when app is open. Root cause: `WorkScheduler.scheduleReminder` used `ExistingWorkPolicy.REPLACE` unconditionally, so every `MainActivity.onCreate` call cancelled a pending (possibly Doze-delayed) reminder and pushed it to the next day.
   Fix: `scheduleReminder` now takes an explicit `policy` param. The suspend overload (MainActivity startup + ReminderWorker re-schedule) passes `KEEP` so pending jobs are never cancelled by app opens. The non-suspend overload (SettingsScreen, user changed reminder time) continues to pass `REPLACE` to update the schedule. `WorkScheduler.kt` only — no other files changed.
 

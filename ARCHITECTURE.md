@@ -8,6 +8,20 @@ This file is the live architecture map for RouteZAR internals.
 - `PLAN.md` owns pending task tracking only.
 - RouteZAR is a single-app Android repository, so this root `ARCHITECTURE.md` is the app-local architecture doc.
 
+## Route routines application
+
+The :route module (package za.route, application ID za.route.routines) shares no transport code,
+workers, preferences or permissions with :app. It adds an independent Compose launcher.
+- Routine.kt owns the immutable plan, session, SAST dates, completion and morning eligibility.
+- MainActivity.kt owns foreground monotonic ticks and lifecycle pause. Screens.kt renders Compose UI.
+- Reminders.kt owns process-local state, route_v1 preferences, one exact alarm and its playback service.
+  Checkpoints are separate from completed entries and saved on transitions and five-second boundaries.
+  Alarms are opt-in. The receiver rechecks persisted deadlines and schedules the next reminder.
+- MorningSync.kt sends only a qualifying submitted morning receipt when Firebase is configured.
+  The bridge directory contains an example pairing policy, observer and focused Node tests.
+  The consumer must never mutate learning state or treat all routines as prerequisites.
+- Route test instructions and known limitations live in route/README.md.
+
 ## Project Shape
 - Root Gradle project: `RouteZAR`
 - Android module: `:app`

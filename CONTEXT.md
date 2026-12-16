@@ -10,6 +10,17 @@ This file is the durable handoff for RouteZAR work.
 - As of May 25, 2026, RouteZAR planning treats Claude Sonnet 4.6 and GPT-5.4 as normal peer-cost model choices; Opus remains a more expensive specialist option.
 - As of May 25, 2026, RouteZAR also treats GPT-5.5 as a premium model relative to GPT-5.4 and Sonnet 4.6, based on current official OpenAI pricing.
 
+## Route routines branch
+
+The separate :route application shares the build toolchain with :app. Select :route to try the
+exercise app. Its working name is Route. See [the setup guide](route/README.md). No transport
+migration, automatic learning lock, cloud provisioning or release signing was performed.
+The first version has one routine with independent morning and afternoon slots. Only the morning
+has a possible practice prerequisite. Future routines must be explicitly linked. The editor applies
+durations and priorities to both slots. The alarm is disabled until configured.
+Android unit tests, JavaScript checks and debug assembly passed in GitHub Actions run 49790437144.
+Physical alarm delivery and the private Firebase / AlgoRecall integration remain pending.
+
 ## Current Snapshot
 - RouteZAR is a local-first Android commute-balance app built with Kotlin, Jetpack Compose, DataStore Preferences, WorkManager commute reminders, and legacy WorkManager cleanup.
 - The app tracks a stored transport balance, configurable morning/evening fare legs, manual once-off trips, explicit manual morning/evening commute deductions, recent trips, payday forecasting, commute diagnostics, and a calendar with persisted unavailable workdays.
