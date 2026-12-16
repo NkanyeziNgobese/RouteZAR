@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
         access = store.permissions()
     }
     private var access by mutableStateOf(false)
-    private var visible by mutableStateOf(false)
+    private var sessionVisible by mutableStateOf(false)
     private val sync = MorningSync()
     private var tick = 0L
 
@@ -57,11 +57,11 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         store.refresh()
         access = store.permissions()
-        visible = true
+        sessionVisible = true
     }
 
     override fun onStop() {
-        visible = false
+        sessionVisible = false
         val j = store.data
         j.active?.let { store.save(j.copy(active = it.pause()), false) }
         super.onStop()
@@ -96,10 +96,10 @@ class MainActivity : ComponentActivity() {
             if (running) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         }
-        LaunchedEffect(visible, running) {
-            if (!visible) return@LaunchedEffect
+        LaunchedEffect(sessionVisible, running) {
+            if (!sessionVisible) return@LaunchedEffect
             tick = SystemClock.elapsedRealtime()
-            while (visible) {
+            while (sessionVisible) {
                 delay(if (running) 200 else 1000)
                 time = System.currentTimeMillis()
                 if (localDate(time) != store.data.day) {
@@ -121,8 +121,8 @@ class MainActivity : ComponentActivity() {
                 store.save(before.copy(active = next, prompt = updated), changed)
             }
         }
-        LaunchedEffect(visible, j.day, j.receipt?.end) {
-            if (visible) sync.connect(this@MainActivity, store)
+        LaunchedEffect(sessionVisible, j.day, j.receipt?.end) {
+            if (sessionVisible) sync.connect(this@MainActivity, store)
         }
         LaunchedEffect(prompt?.signal) {
             if (prompt != null && s == null) {
