@@ -116,3 +116,21 @@ This file is the durable handoff for RouteZAR work.
 - Unit tests: `.\gradlew.bat test`
 - Instrumented tests: `.\gradlew.bat connectedAndroidTest`
 - DataStore, WorkManager, and Compose UI changes usually need manual Android smoke testing in addition to automated tests.
+
+## RZ-ROUTE-009 handoff
+- The independent `za.route.domain` model defines stable seed identities, Johannesburg-dated occurrence keys, immutable definition snapshots, separate attempt and outcome lifecycles, and optional template-specific prerequisite bindings. The prototype remains the production path and no new binding is activated.
+- RZ-ROUTE-010 owns timer evidence and review readiness; RZ-ROUTE-011 owns durable transactions and reconstruction. The in-memory ledger is not a persistence or concurrent coordination boundary.
+
+## RZ-ROUTE-010 handoff
+- The unwired `za.route.domain.timer` engine consumes RZ-ROUTE-009 snapshots. A late callback can settle only the presented interval. Each subsequent interval waits for acknowledgement of foreground presentation, and uncertain recovery requires Resume followed by a new presentation.
+- Preserve the checkpoint, interval and suspension evidence, and stable identities in RZ-ROUTE-011. A submission intent still carries `REVIEW_READY`. Atomic completion, same-day reconciliation and Compose presentation wiring are covered by the subsequent repository, coordinator and cutover tasks. [Engine architecture](ARCHITECTURE.md#route-guided-exercise-engine-rz-route-010)
+
+## RZ-ROUTE-011 handoff
+
+- The unwired Room repository stores materialized definitions, dated occurrences, attempts, checkpoints and explicit completions. The engine revision identifies controls. The storage version protects every durable progress update.
+- RZ-ROUTE-012 owns the legacy import transaction and unknown provenance. RZ-ROUTE-013 must dispatch Recover on a restored checkpoint before fresh timer events, require Resume and Present to resume credit, and show confirmation only after commit. [Repository and schema](route/room-schema.md)
+
+## RZ-ROUTE-012 handoff
+
+- The unwired Room v2 importer captures and verifies the Route prototype inventory transactionally. It preserves the latest valid editable setup, dated history, an inspection path for pending reviews and partial checkpoints, and diagnostics for rejected or conflicting evidence.
+- RZ-ROUTE-013 should use the effective history read and keep legacy recovery distinct from native timer recovery. RZ-ROUTE-014 must fence legacy writers and verify the final durable source fingerprint before enabling Room mutations. [Import boundaries and cutover](route/legacy-import.md)

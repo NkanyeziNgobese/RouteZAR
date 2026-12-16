@@ -1,10 +1,22 @@
 # RouteZAR Done Tasks
 
+- RZ-ROUTE-009 - Defined stable Route identities, immutable occurrence/definition snapshots and separate occurrence/attempt lifecycles with explicit unbound-by-default prerequisites.
+  Verified Route JVM tests, lint, debug assembly, transport JVM tests and bridge tests; prototype integration and durable storage remain planned.
+
 Completed-task history for RouteZAR. Active tasks live in `PLAN.md`.
 
 When a task is completed, remove it from Pending in `PLAN.md` and add a compressed two-line summary here.
 
 ## Done Tasks
+
+- RZ-ROUTE-012 - Added replay-safe `route_v1` import and additive Room v2 migration, retaining source inventories, legacy history, editable settings and recovery diagnostics.
+  Verified 44 Route JVM tests, 19 Android tests on API 37, 82 transport JVM tests, five bridge tests, lint and assembly. [Import mapping and handoff](route/legacy-import.md)
+
+- RZ-ROUTE-011 - Added Route-only Room v1 and the unwired atomic repository for immutable snapshots, durable timer evidence and idempotent completion.
+  Verified 38 Route JVM tests, 12 Room instrumentation tests on API 37, Route lint and assembly, the transport JVM gate and five bridge tests. [Schema and handoff](route/room-schema.md)
+
+- RZ-ROUTE-010 - Implemented pure guided exercise timing with presentation-bound monotonic settlement, structured interval evidence, explicit recovery, and review and submission intent.
+  Verified 34 Route JVM tests, Route lint and debug assembly, the up-to-date transport JVM gate, and five bridge tests. Repository and Compose integration remain on the roadmap.
 
 - RZ-ROUTE-008 - Established the Route Fragment and CI baseline, including lint and transport regressions.
   GitHub Actions run 49808530753 passed at fb7ad6c7b6fb123252d43f431aab67f82a44ee84 with Java 17 launcher and Java 21 daemon; device notification callbacks remain in RZ-ROUTE-007.

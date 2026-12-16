@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    id("org.jetbrains.kotlin.kapt")
     id("org.jetbrains.kotlin.plugin.serialization") version "2.1.0"
 }
 android {
@@ -11,9 +12,11 @@ android {
         applicationId = "za.route.routines"
         minSdk = 24
         targetSdk = 35
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 1
         versionName = "0.1.0"
     }
+    sourceSets["androidTest"].assets.srcDir("schemas")
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -21,7 +24,16 @@ android {
     }
     kotlinOptions { jvmTarget = "11" }
 }
+kapt {
+    arguments { arg("room.schemaLocation", file("schemas").absolutePath) }
+}
 dependencies {
+    val roomVersion = "2.7.2"
+    implementation("androidx.room:room-runtime:$roomVersion")
+    kapt("androidx.room:room-compiler:$roomVersion")
+    androidTestImplementation("androidx.room:room-testing:$roomVersion")
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation("androidx.test:runner:1.5.2")
     constraints {
         implementation("androidx.fragment:fragment:1.3.0") {
             because("Activity Result permission callbacks require Fragment 1.3.0 or newer")
