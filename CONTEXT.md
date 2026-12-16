@@ -134,3 +134,9 @@ This file is the durable handoff for RouteZAR work.
 
 - The unwired Room v2 importer captures and verifies the Route prototype inventory transactionally. It preserves the latest valid editable setup, dated history, an inspection path for pending reviews and partial checkpoints, and diagnostics for rejected or conflicting evidence.
 - RZ-ROUTE-013 should use the effective history read and keep legacy recovery distinct from native timer recovery. RZ-ROUTE-014 must fence legacy writers and verify the final durable source fingerprint before enabling Room mutations. [Import boundaries and cutover](route/legacy-import.md)
+
+## RZ-ROUTE-013 handoff
+
+- `RouteSessionCoordinator` owns ordered commands for the future Route interface. It recovers durable checkpoints, keeps Review available until explicit submission, resolves committed retries by attempt identity, and expires materialized Johannesburg obligations without creating historical rows.
+- Room rechecks effective native and legacy outcomes inside the mutation transaction. Imported reviews are inspection-only, and eligible imported partial sessions can explicitly restart with fresh guided evidence. Schema v2 continues to support the existing v1 upgrade.
+- The prototype remains the active production path. RZ-ROUTE-014 owns the final import fence and adapter wiring, including foreground event capture, visible presentation, and handling committed confirmation results. [Coordinator contract, diagrams and integration](route/session-coordinator.md)

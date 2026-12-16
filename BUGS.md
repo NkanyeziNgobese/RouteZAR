@@ -2,6 +2,10 @@
 
 This file tracks recurring or high-impact bugs we have fixed, plus the root cause and the effective fix pattern. Read it before debugging similar RouteZAR issues.
 
+## Route session durability (RZ-ROUTE-013)
+
+A stale interval token can make a foreground departure disappear at a timer boundary. A confirmation acknowledgement can also disappear after the transaction commits. The durable coordinator targets departure by attempt, settles with the captured reading against the latest checkpoint, and resolves confirmation retries by persisted identity. Preserve these behaviors when the production adapters adopt the coordinator in RZ-ROUTE-014. [Lifecycle and confirmation contract](route/session-coordinator.md)
+
 ## RZ-BUG-001 - Startup balance was overwritten by hardcoded persisted state
 
 **Symptoms**

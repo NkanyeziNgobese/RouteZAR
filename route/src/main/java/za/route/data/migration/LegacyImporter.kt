@@ -36,6 +36,7 @@ internal data class LegacyRecovery(
     val observation: LegacyObservationRow,
     val session: LegacyFactRow?,
     val action: LegacyRecoveryAction,
+    val canRestart: Boolean,
 )
 
 /** The effective history has one outcome per occurrence. All distinct legacy claims remain available. */
@@ -93,18 +94,22 @@ internal class LegacyImporter(private val database: RouteDatabase) {
         }
     }
 
-    suspend fun configuration(): LegacyConfiguration = database.withTransaction {
+    suspend fun configuration(): LegacyConfiguration = database.withTransaction { configurationInTransaction() }
+
+    internal fun configurationInTransaction(): LegacyConfiguration {
         val routine = dao.latestFact(LegacyKind.CURRENT_ROUTINE.name)
         val schedule = dao.latestFact(LegacyKind.CURRENT_SCHEDULE.name)
-        LegacyConfiguration(routine?.id, routine?.let { Json.decodeFromString(it.payload) },
+        return LegacyConfiguration(routine?.id, routine?.let { Json.decodeFromString(it.payload) },
             schedule?.let { Json.decodeFromString(it.payload) })
     }
 
     suspend fun history(id: OccurrenceId): ImportedOccurrenceHistory = database.withTransaction { historyInTransaction(id) }
 
-    suspend fun recovery(asOf: Long): List<LegacyRecovery> = database.withTransaction {
-        val latest = dao.latest() ?: return@withTransaction emptyList()
-        dao.observations(latest.sequence).filter { it.locator == "session" || it.locator == "journal.active" }.map { observation ->
+    suspend fun recovery(asOf: Long): List<LegacyRecovery> = database.withTransaction { recoveryInTransaction(asOf) }
+
+    internal fun recoveryInTransaction(asOf: Long): List<LegacyRecovery> {
+        val latest = dao.latest() ?: return emptyList()
+        return dao.observations(latest.sequence).filter { it.locator == "session" || it.locator == "journal.active" }.map { observation ->
             val session = observation.factId?.let(dao::fact)
             val action = when {
                 session == null -> LegacyRecoveryAction.INSPECT_SOURCE
@@ -122,11 +127,13 @@ internal class LegacyImporter(private val database: RouteDatabase) {
                     }
                 }
             }
-            LegacyRecovery(observation, session, action)
+            val canRestart = (action == LegacyRecoveryAction.RESTART_FROM_BEGINNING ||
+                action == LegacyRecoveryAction.INSPECT_UNSUBMITTED_REVIEW) && ledger.activeAttempts().isEmpty()
+            LegacyRecovery(observation, session, action, canRestart)
         }
     }
 
-    private fun historyInTransaction(id: OccurrenceId): ImportedOccurrenceHistory {
+    internal fun historyInTransaction(id: OccurrenceId): ImportedOccurrenceHistory {
         val template = id.templateId.value
         val day = id.serviceDate
         val claims = dao.outcomes(day, template)

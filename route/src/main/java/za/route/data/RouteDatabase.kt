@@ -119,6 +119,15 @@ internal interface RouteDao {
     @Query("SELECT * FROM occurrences WHERE serviceDate = :day ORDER BY templateId")
     fun occurrences(day: String): List<OccurrenceRow>
 
+    @Query("SELECT * FROM occurrences WHERE outcome = 'OPEN' AND serviceDate < :day ORDER BY serviceDate, templateId")
+    fun openOccurrencesBefore(day: String): List<OccurrenceRow>
+
+    @Query("SELECT MAX(serviceDate) FROM occurrences")
+    fun latestMaterializedDay(): String?
+
+    @Query("SELECT MAX(closedAtWallMillis) FROM occurrences")
+    fun latestClosure(): Long?
+
     @Query("SELECT * FROM occurrence_versions WHERE templateId = :template AND serviceDate = :day ORDER BY position")
     fun occurrenceVersions(template: String, day: String): List<OccurrenceVersionRow>
 

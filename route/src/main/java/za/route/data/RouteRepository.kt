@@ -2,11 +2,18 @@ package za.route.data
 
 import androidx.room.withTransaction
 import java.util.UUID
+import za.route.Plan
+import za.route.data.migration.LegacyImporter
+import za.route.data.migration.LegacyConfiguration
+import za.route.data.migration.LegacyKind
+import za.route.data.migration.LegacyRecoveryAction
+import za.route.data.migration.LegacySchedule
 import za.route.domain.Attempt
 import za.route.domain.AttemptId
 import za.route.domain.AttemptState
 import za.route.domain.Completion
 import za.route.domain.CompletionId
+import za.route.domain.ExerciseSeed
 import za.route.domain.Habit
 import za.route.domain.JohannesburgDay
 import za.route.domain.Occurrence
@@ -45,10 +52,11 @@ internal data class ReminderEvidence(
 internal class RouteRepository(
     private val database: RouteDatabase,
     private val nowMillis: () -> Long = System::currentTimeMillis,
-) {
+) : SessionStore {
     private val dao = database.ledger()
     private val definitions = DefinitionStore(dao)
     private val checkpoints = CheckpointStore(dao)
+    private val legacy = LegacyImporter(database)
 
     suspend fun registerDefinitions(habit: Habit, routine: RoutineDefinition) = database.withTransaction {
         definitions.register(habit, routine)
@@ -66,11 +74,11 @@ internal class RouteRepository(
     }
 
     /** Read the last durable anchor as-is. Restore must dispatch Recover before fresh timer events. */
-    suspend fun activeCheckpoint(): StoredCheckpoint? = database.withTransaction {
+    override suspend fun activeCheckpoint(): StoredCheckpoint? = database.withTransaction {
         activeAttempt()?.let(::readAttempt)
     }
 
-    suspend fun checkpoint(id: AttemptId): StoredCheckpoint? = database.withTransaction {
+    override suspend fun checkpoint(id: AttemptId): StoredCheckpoint? = database.withTransaction {
         dao.attempt(id.value)?.let(::readAttempt)
     }
 
@@ -84,14 +92,15 @@ internal class RouteRepository(
         reading: TimerReading,
         countdownSeconds: Int = 3,
         attemptId: AttemptId = AttemptId(UUID.randomUUID().toString()),
+        importedSessionId: String? = null,
     ): StoredCheckpoint = database.withTransaction {
-        val occurrence = definitions.readOccurrence(requireOccurrence(occurrenceId))
-        require(occurrence.outcome == OccurrenceOutcome.OPEN && occurrenceId.serviceDate == JohannesburgDay.at(nowMillis()))
+        val occurrence = requireEligible(occurrenceId)
+        requireCurrentDay(occurrenceId, reading.wallMillis, nowMillis())
         require(attemptId.value.isNotBlank() && dao.attempt(attemptId.value) == null)
-        check(activeAttempt() == null) { "Another guided attempt is active" }
-        val definition = requireNotNull(occurrence.routine.variants.singleOrNull { it.id == variantId }) {
-            "Variant is not part of the occurrence snapshot"
-        }
+        if (activeAttempt() != null) reject(SessionRejection.ANOTHER_ATTEMPT_ACTIVE, "Open the active attempt")
+        requireLegacyStart(occurrenceId, reading.wallMillis, importedSessionId)
+        val definition = occurrence.routine.variants.singleOrNull { it.id == variantId }
+            ?: reject(SessionRejection.INVALID_TRANSITION, "Choose an approved variant")
         val attempt = Attempt(attemptId, occurrenceId, definition, AttemptState.RUNNING_WORK)
         val initial = GuidedExerciseEngine { reading }.start(attempt, countdownSeconds)
         dao.insert(AttemptRow(attemptId.value, occurrenceId.templateId.value, occurrenceId.serviceDate,
@@ -99,23 +108,70 @@ internal class RouteRepository(
         checkpoints.insert(initial)
     }
 
+    override suspend fun startSession(
+        id: OccurrenceId, variant: VariantId, reading: TimerReading, importedSessionId: String?,
+    ): StoredCheckpoint = startAttempt(id, variant, reading, importedSessionId = importedSessionId)
+
     /**
      * Settle one captured event against the persisted state. The storage version prevents a
      * delayed tick from reusing a still-current control revision. Terminal actions use the same guard.
      */
-    suspend fun advance(
+    override suspend fun advance(
         expectedVersion: Long,
         target: TimerTarget,
         action: GuidedAction,
         reading: TimerReading,
     ): StoredCheckpoint = database.withTransaction {
         require(action !is GuidedAction.Submit) { "Use confirm to submit a review" }
-        val saved = readAttempt(requireAttempt(target.attemptId))
-        expectVersion(saved, expectedVersion)
-        check(saved.checkpoint.target == target) { "Timer controls changed" }
-        check(saved.checkpoint.attempt.state.isActive) { "Attempt is terminal" }
-        val next = GuidedExerciseEngine { reading }.dispatch(saved.checkpoint, target, action, reading).checkpoint
-        checkpoints.advance(saved, next)
+        val saved = requireSessionAttempt(target.attemptId)
+        val attempt = saved.checkpoint.attempt
+        requireActive(attempt)
+        expectControls(saved, SessionControls(target, expectedVersion))
+        requireCurrentDay(attempt.occurrenceId, reading.wallMillis, nowMillis())
+        if (action != GuidedAction.Abandon && action != GuidedAction.Recover && action != GuidedAction.Interrupt) {
+            requireEligible(attempt.occurrenceId)
+        }
+        if (action is GuidedAction.Extend && (action.millis <= 0 ||
+                action.millis > Long.MAX_VALUE - (saved.checkpoint.interval?.targetMillis ?: 0))
+        ) reject(SessionRejection.INVALID_TRANSITION, "Choose a valid extension")
+        apply(saved, action, reading)
+    }
+
+    override suspend fun recover(controls: SessionControls, reading: TimerReading): StoredCheckpoint =
+        database.withTransaction {
+            val saved = requireSessionAttempt(controls.target.attemptId)
+            requireActive(saved.checkpoint.attempt)
+            expectControls(saved, controls)
+            apply(saved, GuidedAction.Recover, recoveryReading(saved, reading))
+        }
+
+    override suspend fun interrupt(attemptId: AttemptId, reading: TimerReading): StoredCheckpoint =
+        database.withTransaction {
+            val saved = requireSessionAttempt(attemptId)
+            requireActive(saved.checkpoint.attempt)
+            val day = saved.checkpoint.attempt.occurrenceId.serviceDate
+            if (JohannesburgDay.at(reading.wallMillis) != day || JohannesburgDay.at(nowMillis()) != day) {
+                apply(saved, GuidedAction.Recover, recoveryReading(saved, reading))
+            } else {
+                // Departure belongs to the attempt, even if a tick has already replaced its interval.
+                apply(saved, GuidedAction.Interrupt, reading)
+            }
+        }
+
+    override suspend fun openReview(controls: SessionControls, reading: TimerReading): StoredCheckpoint =
+        database.withTransaction {
+            val saved = requireSessionAttempt(controls.target.attemptId)
+            val attempt = saved.checkpoint.attempt
+            requireActive(attempt)
+            expectControls(saved, controls)
+            requireReview(saved)
+            requireCurrentDay(attempt.occurrenceId, reading.wallMillis, nowMillis())
+            requireEligible(attempt.occurrenceId)
+            saved
+        }
+
+    override suspend fun committedCompletion(attemptId: AttemptId): ConfirmedCompletion? = database.withTransaction {
+        dao.completion(attemptId.value)?.also { readAttempt(requireAttempt(attemptId)) }?.toDomain()
     }
 
     /**
@@ -129,28 +185,34 @@ internal class RouteRepository(
         requestedAtWallMillis: Long,
         effort: Int? = null,
         completionId: CompletionId = CompletionId(UUID.randomUUID().toString()),
-    ): ConfirmedCompletion = database.withTransaction {
+    ): ConfirmedCompletion {
         require(target.attemptId == attemptId)
-        val row = requireAttempt(attemptId)
-        val saved = readAttempt(row)
-        dao.completion(row.id)?.let { return@withTransaction it.toDomain() }
+        return confirmReview(SessionControls(target, expectedVersion), requestedAtWallMillis, effort, completionId).saved
+    }
 
-        expectVersion(saved, expectedVersion)
+    override suspend fun confirmReview(controls: SessionControls, requestedAt: Long, effort: Int?): ConfirmationResult =
+        confirmReview(controls, requestedAt, effort, CompletionId(UUID.randomUUID().toString()))
+
+    private suspend fun confirmReview(
+        controls: SessionControls, requestedAt: Long, effort: Int?, completionId: CompletionId,
+    ): ConfirmationResult = database.withTransaction {
+        val attemptId = controls.target.attemptId
+        val row = dao.attempt(attemptId.value) ?: reject(SessionRejection.STALE_COMMAND, "Unknown attempt")
+        val saved = readAttempt(row)
+        dao.completion(row.id)?.let { return@withTransaction ConfirmationResult(it.toDomain(), alreadyCommitted = true) }
+
+        requireActive(saved.checkpoint.attempt)
+        expectControls(saved, controls)
+        requireReview(saved)
         val review = saved.checkpoint
-        check(review.attempt.state == AttemptState.REVIEW_READY && review.target == target) {
-            "Attempt is not the current persisted review"
-        }
-        val occurrence = requireOccurrence(review.attempt.occurrenceId)
         val confirmedAt = nowMillis()
-        check(occurrence.outcome == OccurrenceOutcome.OPEN &&
-            occurrence.serviceDate == JohannesburgDay.at(confirmedAt) &&
-            occurrence.serviceDate == JohannesburgDay.at(requestedAtWallMillis)
-        ) { "Occurrence is not eligible for completion" }
+        requireCurrentDay(review.attempt.occurrenceId, requestedAt, confirmedAt)
+        requireEligible(review.attempt.occurrenceId)
         require(completionId.value.isNotBlank())
-        val reading = TimerReading(requestedAtWallMillis, monotonic = null)
-        val intent = requireNotNull(
-            GuidedExerciseEngine { reading }.dispatch(review, target, GuidedAction.Submit(effort), reading).submission,
-        ) { "Invalid submission intent" }
+        val reading = TimerReading(requestedAt, monotonic = null)
+        val intent = GuidedExerciseEngine { reading }
+            .dispatch(review, controls.target, GuidedAction.Submit(effort), reading).submission
+            ?: reject(SessionRejection.INVALID_TRANSITION, "Effort must be absent or between 1 and 10")
         val final = intent.review.copy(attempt = review.attempt.copy(state = AttemptState.SUBMITTED))
         checkpoints.advance(saved, final)
         check(dao.closeOccurrence(row.templateId, row.serviceDate, OccurrenceOutcome.COMPLETED, confirmedAt) == 1)
@@ -160,7 +222,7 @@ internal class RouteRepository(
         )
         dao.insert(completion)
         // A future receipt outbox insert belongs here, before the Room transaction commits.
-        completion.toDomain()
+        ConfirmationResult(completion.toDomain(), alreadyCommitted = false)
     }
 
     suspend fun closeOccurrence(id: OccurrenceId, outcome: OccurrenceOutcome): Occurrence = database.withTransaction {
@@ -168,18 +230,77 @@ internal class RouteRepository(
         val row = requireOccurrence(id)
         val occurrence = definitions.readOccurrence(row)
         if (occurrence.outcome == outcome) return@withTransaction occurrence
-        check(occurrence.outcome == OccurrenceOutcome.OPEN) { "Occurrence is already terminal" }
+        requireEligible(id)
         val at = nowMillis()
         val today = JohannesburgDay.at(at)
         require(if (outcome == OccurrenceOutcome.MISSED) id.serviceDate < today else id.serviceDate == today)
-        val active = activeAttempt()
-        if (active?.templateId == row.templateId && active.serviceDate == row.serviceDate) {
-            val saved = readAttempt(active)
-            checkpoints.advance(saved, saved.checkpoint.expireAtClosure(at))
-        }
-        check(dao.closeOccurrence(row.templateId, row.serviceDate, outcome, at) == 1)
-        definitions.readOccurrence(requireOccurrence(id))
+        close(row, outcome, at)
     }
+
+    override suspend fun overrideToday(id: OccurrenceId, reading: TimerReading): OccurrenceView =
+        database.withTransaction {
+            val at = nowMillis()
+            requireCurrentDay(id, reading.wallMillis, at)
+            requireEligible(id)
+            close(requireOccurrence(id), OccurrenceOutcome.OVERRIDDEN, at)
+            occurrenceView(id)
+        }
+
+    override suspend fun reconcileExpired(observedAt: Long): List<OccurrenceView> = database.withTransaction {
+        val transactionAt = nowMillis()
+        val at = maxOf(transactionAt, observedAt)
+        val expired = dao.openOccurrencesBefore(JohannesburgDay.at(at)).mapNotNull { row ->
+            val id = row.occurrenceId
+            val view = occurrenceView(id)
+            if (view.history.outcome != null || view.history.conflict != null) {
+                // Keep legacy outcomes and unresolved claims in their ledger. Release any native
+                // attempt without manufacturing a miss or a competing native terminal outcome.
+                expireAttempt(id, at)
+                null
+            } else {
+                close(row, OccurrenceOutcome.MISSED, at)
+                occurrenceView(id)
+            }
+        }
+        val active = activeAttempt()
+        if (active != null && active.serviceDate > JohannesburgDay.at(transactionAt)) {
+            val saved = readAttempt(active)
+            apply(saved, GuidedAction.Recover, saved.checkpoint.lastReading.copy(monotonic = null))
+        }
+        expired
+    }
+
+    override suspend fun overview(): SessionOverview = database.withTransaction {
+        val at = nowMillis()
+        val day = JohannesburgDay.at(at)
+        val configuration = legacy.configurationInTransaction()
+        val ids = (seedTemplates.map { OccurrenceId(it.id, day) } + dao.occurrences(day).map { it.occurrenceId }).distinct()
+        SessionOverview(day, currentRoutine(configuration), configuration.schedule ?: defaultSchedule,
+            configuration, ids.map(::occurrenceView), legacy.recoveryInTransaction(at), activeAttempt()?.let(::readAttempt))
+    }
+
+    override suspend fun materializeToday(template: TemplateId, reading: TimerReading): OccurrenceView =
+        database.withTransaction {
+            val day = JohannesburgDay.at(reading.wallMillis)
+            val id = OccurrenceId(template, day)
+            requireCurrentDay(id, reading.wallMillis, nowMillis())
+            val seed = seedTemplates.singleOrNull { it.id == template }
+                ?: reject(SessionRejection.INVALID_TRANSITION, "Unknown occurrence template")
+            val existing = occurrenceView(id)
+            if (existing.snapshot != null || existing.history.outcome != null || existing.history.conflict != null) {
+                return@withTransaction existing
+            }
+            val latestClosureDay = dao.latestClosure()?.let(JohannesburgDay::at)
+            if (listOfNotNull(dao.latestMaterializedDay(), latestClosureDay).any { it > day }) {
+                reject(SessionRejection.EXPIRED_OCCURRENCE, "Correct the service date before creating an obligation")
+            }
+            val configuration = legacy.configurationInTransaction()
+            val scheduled = if (seed == ExerciseSeed.afternoon && configuration.schedule != null) {
+                seed.copy(minuteOfDay = configuration.schedule.afternoonMinute)
+            } else seed
+            definitions.materialize(ExerciseSeed.habit, scheduled, currentRoutine(configuration), reading.wallMillis)
+            occurrenceView(id)
+        }
 
     suspend fun recordReminder(
         id: String,
@@ -202,6 +323,94 @@ internal class RouteRepository(
 
     suspend fun reminders(id: OccurrenceId): List<ReminderEvidence> = database.withTransaction {
         dao.reminders(id.templateId.value, id.serviceDate).map { it.toDomain() }
+    }
+
+    private fun occurrenceView(id: OccurrenceId) = OccurrenceView(
+        id, dao.occurrence(id.templateId.value, id.serviceDate)?.let(definitions::readOccurrence),
+        legacy.historyInTransaction(id),
+    )
+
+    private fun requireEligible(id: OccurrenceId): Occurrence {
+        val view = occurrenceView(id)
+        val native = view.snapshot
+        if (native?.outcome == OccurrenceOutcome.MISSED) {
+            reject(SessionRejection.EXPIRED_OCCURRENCE, "The occurrence has expired")
+        }
+        if (native != null && native.outcome != OccurrenceOutcome.OPEN) {
+            reject(SessionRejection.INVALID_TRANSITION, "The occurrence is already settled")
+        }
+        view.history.conflict?.let { reject(SessionRejection.UNRESOLVED_LEGACY, it) }
+        if (view.history.outcome != null) {
+            reject(SessionRejection.INELIGIBLE_LEGACY, "Inspect the imported terminal outcome")
+        }
+        return native ?: reject(SessionRejection.INVALID_TRANSITION, "Materialize the occurrence first")
+    }
+
+    private fun requireLegacyStart(id: OccurrenceId, at: Long, selected: String?) {
+        val candidates = legacy.recoveryInTransaction(at).filter { candidate ->
+            candidate.session?.let { it.templateId == id.templateId.value && it.serviceDate == id.serviceDate } == true
+        }
+        if (selected != null) {
+            if (candidates.none { it.session?.id == selected && it.canRestart }) {
+                reject(SessionRejection.INELIGIBLE_LEGACY, "Reload the imported session and inspect its available actions")
+            }
+        } else if (candidates.any { it.action == LegacyRecoveryAction.RESTART_FROM_BEGINNING ||
+                it.session?.kind == LegacyKind.PENDING_REVIEW.name && it.action == LegacyRecoveryAction.INSPECT_UNSUBMITTED_REVIEW
+            }
+        ) {
+            reject(SessionRejection.INELIGIBLE_LEGACY, "Open the imported session to inspect it or explicitly restart")
+        }
+    }
+
+    private fun requireCurrentDay(id: OccurrenceId, observed: Long, transaction: Long) {
+        if (id.serviceDate != JohannesburgDay.at(observed) || id.serviceDate != JohannesburgDay.at(transaction)) {
+            reject(SessionRejection.EXPIRED_OCCURRENCE, "The occurrence is outside the current Johannesburg service day")
+        }
+    }
+
+    private fun requireSessionAttempt(id: AttemptId): StoredCheckpoint =
+        dao.attempt(id.value)?.let(::readAttempt) ?: reject(SessionRejection.STALE_COMMAND, "Unknown attempt")
+
+    private fun requireActive(attempt: Attempt) {
+        if (attempt.state == AttemptState.EXPIRED) {
+            reject(SessionRejection.EXPIRED_OCCURRENCE, "The attempt has expired")
+        }
+        if (!attempt.state.isActive) reject(SessionRejection.STALE_COMMAND, "The attempt is closed")
+    }
+
+    private fun requireReview(saved: StoredCheckpoint) {
+        if (saved.checkpoint.attempt.state != AttemptState.REVIEW_READY) {
+            reject(SessionRejection.INVALID_TRANSITION, "Finish the guided session before opening Review")
+        }
+    }
+
+    private fun expectControls(saved: StoredCheckpoint, controls: SessionControls) {
+        expectVersion(saved, controls.storageVersion)
+        if (saved.checkpoint.target != controls.target) throw StaleCheckpoint()
+    }
+
+    private fun recoveryReading(saved: StoredCheckpoint, reading: TimerReading): TimerReading =
+        if (saved.checkpoint.attempt.occurrenceId.serviceDate == JohannesburgDay.at(reading.wallMillis)) reading
+        else saved.checkpoint.lastReading.copy(monotonic = null)
+
+    private fun apply(saved: StoredCheckpoint, action: GuidedAction, reading: TimerReading): StoredCheckpoint {
+        val engine = GuidedExerciseEngine { reading }
+        return checkpoints.advance(saved, engine.dispatch(saved.checkpoint, saved.checkpoint.target, action, reading).checkpoint)
+    }
+
+    private fun expireAttempt(id: OccurrenceId, at: Long) {
+        val active = activeAttempt()?.takeIf { it.templateId == id.templateId.value && it.serviceDate == id.serviceDate }
+            ?: return
+        val saved = readAttempt(active)
+        checkpoints.advance(saved, saved.checkpoint.expireAtClosure(at))
+    }
+
+    private fun close(row: OccurrenceRow, outcome: OccurrenceOutcome, at: Long): Occurrence {
+        expireAttempt(row.occurrenceId, at)
+        evidence(dao.closeOccurrence(row.templateId, row.serviceDate, outcome, at) == 1) {
+            "Open occurrence changed during closure"
+        }
+        return definitions.readOccurrence(requireOccurrence(row.occurrenceId))
     }
 
     private fun activeAttempt(): AttemptRow? {
@@ -242,7 +451,19 @@ internal class RouteRepository(
     private fun expectVersion(saved: StoredCheckpoint, expected: Long) {
         if (saved.version != expected) throw StaleCheckpoint()
     }
+
+    private companion object {
+        val seedTemplates = listOf(ExerciseSeed.morning, ExerciseSeed.afternoon)
+        val defaultSchedule = Plan().let { LegacySchedule(it.alarm, it.minute, it.buffer) }
+
+        fun currentRoutine(configuration: LegacyConfiguration): RoutineDefinition =
+            configuration.routine?.editableDefinition(checkNotNull(configuration.routineId)) ?: ExerciseSeed.routine
+    }
 }
+
+private fun reject(reason: SessionRejection, message: String): Nothing = throw SessionRejected(reason, message)
+
+private val OccurrenceRow.occurrenceId: OccurrenceId get() = OccurrenceId(TemplateId(templateId), serviceDate)
 
 private fun GuidedCheckpoint.expireAtClosure(at: Long): GuidedCheckpoint {
     val history = suspension?.let {

@@ -9,6 +9,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-ROUTE-013 - Added the unwired Route session coordinator for durable recovery, confirmation, legacy eligibility, and Johannesburg day reconciliation.
+  Verified 46 Route JVM tests, 32 Room tests and two process-stop recovery probes on API 37, 82 transport JVM tests, five bridge tests, lint and assembly. [Coordinator and cutover contract](route/session-coordinator.md)
+
 - RZ-ROUTE-012 - Added replay-safe `route_v1` import and additive Room v2 migration, retaining source inventories, legacy history, editable settings and recovery diagnostics.
   Verified 44 Route JVM tests, 19 Android tests on API 37, 82 transport JVM tests, five bridge tests, lint and assembly. [Import mapping and handoff](route/legacy-import.md)
 

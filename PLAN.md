@@ -24,23 +24,6 @@ After the local milestone, build the alarm track and the bridge in parallel wher
 
 ### M1 — Durable habit and exercise engine
 
-  #### RZ-ROUTE-013 - M1.5 · Coordinate durable confirmation, recovery and day expiration
-  - **Recommended Agent** — Codex
-  - **Recommended Model** — GPT-6.2 Sol
-  - **Model rationale** — Commit/expiry races can create incorrect terminal outcomes.
-  - **Objective** — Make the persisted outcome authoritative across commands and process death.
-  - **Audit findings** — F04, F05, F06
-  - **Dependencies** — `RZ-ROUTE-010`, `RZ-ROUTE-012`
-  - **Scope**
-    - Route typed commands from UI/lifecycle and platform adapters through a single coordinator. Rehydrate work, rest and paused/interrupted attempts from the last trustworthy checkpoint. Restore same-day review as unsubmitted. Separate user pauses from interruptions and reclaim only evidenced elapsed time.
-    - Serialize submission and expiry under repository transactions. Resolve a retry by persisted completion identity first and check current Johannesburg day and eligibility inside the transaction for a new write. Publish Saved only after commit. On recoverable write failure retain Review with actionable feedback. After death around commit, return the existing result or resumable review.
-    - Close eligible unfinished occurrences as missed at Johannesburg midnight and preserve all attempt evidence, including expired reviews. Later clock changes cannot reopen terminal outcomes. Keep abandonment eligible to retry while open, and explicit override terminal without credit. Never turn a tick, acknowledgement, override or abandonment into completion.
-  - **Likely files or packages** — Proposed `za.route.session` and `za.route.data`, lifecycle adapter seam, Route tests.
-  - **Out of scope** — Compose screen wiring, exact alarm reconciliation and Firebase delivery.
-  - **Acceptance criteria** — Invalid transitions cannot save. Same-day retries after abandonment are independent attempts. Before/after-commit restarts converge on a single completion or intact review. Expired review cannot be submitted into either day.
-  - **Automated verification** — `:route:testDebugUnitTest` and `:route:connectedDebugAndroidTest` for restored work/rest/paused/interrupted/review state, two submitters, failed writes, kill around commit, and just-before/at/after-midnight commands.
-  - **Manual verification** — Reopen a seeded pending review and a seeded committed result through the normal app after RZ-ROUTE-014.
-
   #### RZ-ROUTE-014 - M1.6 · Wire Compose and cut over all production Route state paths
   - **Recommended Agent** — Codex
   - **Recommended Model** — GPT-6.1 Terra
