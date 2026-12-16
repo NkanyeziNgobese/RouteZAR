@@ -22,6 +22,11 @@ android {
     kotlinOptions { jvmTarget = "11" }
 }
 dependencies {
+    constraints {
+        implementation("androidx.fragment:fragment:1.3.0") {
+            because("Activity Result permission callbacks require Fragment 1.3.0 or newer")
+        }
+    }
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)

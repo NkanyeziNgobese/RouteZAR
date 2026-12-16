@@ -5,23 +5,19 @@ This file is the durable handoff for RouteZAR work.
 
 - Use it for current product state, live decisions, local constraints, and recent handoff notes.
 - `PLAN.md` tracks pending tasks only; it does not replace this context file or `ARCHITECTURE.md`.
-- RouteZAR is a single Android app repository, so root docs are both repo-level and app-local docs.
+- Root docs cover both independently installable apps, `:app` (RouteZAR transport) and `:route` (Route accountability).
 - Planning now enforces one model per task. If review, polish, or follow-up analysis needs a different model, that work must be split into a separate task first.
-- As of May 25, 2026, RouteZAR planning treats Claude Sonnet 4.6 and GPT-5.4 as normal peer-cost model choices; Opus remains a more expensive specialist option.
-- As of May 25, 2026, RouteZAR also treats GPT-5.5 as a premium model relative to GPT-5.4 and Sonnet 4.6, based on current official OpenAI pricing.
+- The [Agent Routing guide](AGENT_ROUTING.md) owns model tiers, agent selection and escalation for pending tasks.
 
-## Route routines branch
+## Route feature branch handoff
 
-The separate :route application shares the build toolchain with :app. Select :route to try the
-exercise app. Its working name is Route. See [the setup guide](route/README.md). No transport
-migration, automatic learning lock, cloud provisioning or release signing was performed.
-The first version has one routine with independent morning and afternoon slots. Only the morning
-has a possible practice prerequisite. Future routines must be explicitly linked. The editor applies
-durations and priorities to both slots. The alarm is disabled until configured.
-Android unit tests, JavaScript checks and debug assembly passed in GitHub Actions run 49790437144.
-Physical alarm delivery and the private Firebase / AlgoRecall integration remain pending.
+- **Implemented prototype** — `za.route.routines` has one editable exercise routine, three variants, separate morning and afternoon slots, timed review and explicit submission, a private SharedPreferences journal, and an opt-in afternoon exact alarm. The optional Firebase writer and JavaScript observer are prototypes. [Route setup](route/README.md)
+- **Audited verification** — At `926665694d7060328df12e7721ba70e842737a22`, the audit recorded 7 Route JVM tests, 5 JavaScript tests, debug assembly and 82 transport JVM tests passing. Lint failed at `InvalidFragmentVersionForActivityResult`. Intended-phone alarm/audio, connected runtime checks and private Firebase/AlgoRecall behavior are pending.
+- **RZ-ROUTE-008 complete** - GitHub Actions run 49808530753 passed at commit fb7ad6c7b6fb123252d43f431aab67f82a44ee84 with a Java 17.0.21.1 launcher and a Temurin Java 21 daemon. Node tests, Route JVM tests, lint, debug assembly and transport JVM tests passed. Notification grant/deny callback verification remains under RZ-ROUTE-007.
+- **Pending implementation** — The roadmap puts the local engine and Room recovery ahead of full alarm reliability, verifies the selective receipt/AlgoRecall integration, and extends habit management and evidence-based progress. The original `RZ-ROUTE-007` covers intended-phone alarms, with private integration verification in `RZ-ROUTE-027/028`. [Plan](PLAN.md)
+- **Proposed boundaries** — Route stays independently installable. Room will own Route’s structured records. Transport continues to use `transport_prefs`. Selective practice activation requires a separate AlgoRecall audit and verified paired clients. Non-exercise execution and historical cloud backfill are deferred. [Architecture](ARCHITECTURE.md#route-proposed-architecture)
 
-## Current Snapshot
+## Transport snapshot (`:app`)
 - RouteZAR is a local-first Android commute-balance app built with Kotlin, Jetpack Compose, DataStore Preferences, WorkManager commute reminders, and legacy WorkManager cleanup.
 - The app tracks a stored transport balance, configurable morning/evening fare legs, manual once-off trips, explicit manual morning/evening commute deductions, recent trips, payday forecasting, commute diagnostics, and a calendar with persisted unavailable workdays.
 - The canonical persisted balance lives in DataStore under the `transport_prefs` store. Startup must not seed or overwrite balance.
@@ -33,7 +29,7 @@ Physical alarm delivery and the private Firebase / AlgoRecall integration remain
   - current balance card
   - top-up flow with payday helper
   - Add Trip button that opens the calendar in add-trip mode for picking a planned (today or future) trip date
-  - explicit same-day Morning and Evening commute deduction controls
+  - explicit same-day commute deduction controls for the next enabled Morning or Evening leg
   - Recent Trips link
   - Payday Forecast summary
   - Calendar and Settings buttons
@@ -47,15 +43,15 @@ Physical alarm delivery and the private Firebase / AlgoRecall integration remain
 - Scheduled commute reminders:
   - Users can enable or disable reminders from Settings; defaults are disabled, Morning `08:00`, and Afternoon `17:30`.
   - Enabling reminders requests Android 13+ `POST_NOTIFICATIONS` permission from `MainActivity`.
-  - `WorkScheduler.scheduleCommuteReminders(...)` schedules one-time WorkManager jobs with initial delays, and `ReminderWorker` reschedules while reminders remain enabled.
+  - `WorkScheduler.scheduleCommuteReminders(...)` schedules one-time WorkManager jobs with initial delays. Startup keeps existing pending work, Settings changes replace it, and `ReminderWorker` reschedules while reminders remain enabled.
   - `ReminderWorker` only shows notifications on weekdays and only when the next undeducted commute leg belongs to the reminder period.
   - The notification "Log Trip" action routes through `LogTripReceiver`, which records only when the requested period is the next eligible period, using the existing manual commute mutation path.
 - Manual commute deductions:
   - App startup cancels legacy `MorningDeduction` and `EveningDeduction` WorkManager jobs.
   - `DeductionWorker` is a compatibility no-op so stale work cannot subtract balance.
-  - `TransportPreferences.recordManualCommuteDeduction(...)` performs the atomic deduction and guards same-day duplicates by period.
-  - Successful manual commute deductions now create visible Recent Trips history entries with source metadata and a recorded balance-after snapshot.
-  - `reverseManualCommuteDeductionForToday(...)` uses the shared visible-history reversal when a history entry exists, then falls back to the stored same-day manual commute amount for older state.
+  - `TransportPreferences.recordNextManualCommuteLegDeduction(...)` deducts the next eligible leg atomically and guards same-day duplicates with leg progress and legacy period locks.
+  - Each new commute deduction creates a visible history entry with leg/source metadata and a balance-after snapshot.
+  - `reverseLatestManualCommuteLegDeductionForToday(...)` undoes the most recent deducted leg, with a same-day legacy period fallback. Recent Trips reversal uses the visible entry ID.
 - Manual trips:
   - `ManualTripDraft` validates type, positive whole-number amount, and optional note, and accepts an optional `plannedDate` that is stored as the visible-history `serviceDateKey`.
   - `recordManualTrip(...)` deducts the amount immediately and prepends a once-off visible history record with the recorded balance after the deduction; the planned trip date is preserved in `serviceDateKey`.
@@ -77,23 +73,22 @@ Physical alarm delivery and the private Firebase / AlgoRecall integration remain
 ## Current Focus
 - Future-date trip planning is shipped: Home Add Trip routes through Calendar add-trip mode and stores the planned date in `serviceDateKey`.
 - Planned trips on unavailable days, weekends, and holidays are shipped (RZ-TRIPS-002): only the trip amount is deducted, Morning/Evening commute state is untouched, and Calendar/AddTrip/Recent Trips copy explicitly distinguishes manual planned trips from scheduled workday commute deductions.
-- Visible balance history for once-off trips and manual commute deductions is shipped at period level.
+- Visible balance history includes once-off trips and leg-level manual commute deductions. Legacy commute history can be period-level.
 
 ## Key Decisions and Constraints
-- DataStore is the source of truth for local app state. Do not add parallel balance state.
+- DataStore `transport_prefs` is the source of truth for transport state. Do not add parallel balance state.
 - App startup may migrate legacy keys, but must never write the balance unconditionally.
 - Every balance mutation must be atomic inside one `DataStore.edit` block.
 - `forceSetBalance(...)` is test/migration-only and must stay internal.
 - WorkManager must not deduct balance. It remains for legacy cancellation/stale-worker no-op compatibility and for reminder notification delivery only.
 - Reminder notification actions may deduct through `LogTripReceiver`, but only via the existing period-guarded manual commute mutation boundary.
-- Manual commute deductions are visible as morning/evening period-level history records, not per-leg transaction history.
 - Skip Deductions Today is legacy state and no longer has a Settings UI in manual-first mode.
 - Manual trips and manual commute deductions are separate concepts even though Recent Trips displays both. A planned manual trip must not imply that commute deductions should run. Planning a trip on a weekend, holiday, or unavailable day deducts only the trip amount and never writes Morning/Evening manual commute state.
 - Calendar unavailable days are currently display-only schedule annotations; they do not yet change commute deductions, forecasting, or manual-trip behavior.
 - Calendar holidays are currently a static 2026 local list in `Holidays.kt`.
 
 ## Important Implementation Notes
-- `MainActivity.kt` owns app startup, in-memory screen switching, Android 13+ notification permission requests, theme colors, Home UI, top-up dialog, immediate Add Trip dialog, same-day Morning/Evening manual commute controls, and legacy deduction work cancellation.
+- `MainActivity.kt` owns app startup, in-memory navigation, Android 13+ notification permission requests, Home and top-up UI, Add Trip navigation to Calendar, next-leg commute controls and legacy deduction work cancellation.
 - `TransportPreferences.kt` owns DataStore access, balance mutations, fare settings persistence, visible manual-history persistence, manual commute deduction state, calendar unavailable-day persistence, manual-first migration, legacy skip cleanup, and stale automatic deduction guards.
 - `ReminderWorker.kt` owns weekday reminder notification display and rescheduling; it never mutates balance.
 - `LogTripReceiver.kt` owns notification action handling and delegates period-safe commute logging to `TransportPreferences`.

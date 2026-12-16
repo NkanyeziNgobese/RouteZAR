@@ -6,6 +6,12 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-ROUTE-008 - Established the Route Fragment and CI baseline, including lint and transport regressions.
+  GitHub Actions run 49808530753 passed at fb7ad6c7b6fb123252d43f431aab67f82a44ee84 with Java 17 launcher and Java 21 daemon; device notification callbacks remain in RZ-ROUTE-007.
+
+- RZ-DOCS-007 - Turned the Route architecture audit into a five-milestone roadmap and brought the current agent routing guide into the feature branch.
+  Added 30 Route tasks, reconciled RZ-ROUTE-007 and mapped F01–F18 in the [amendment report](route_architecture_and_plan_amendment_report.md).
+
 - RZ-ROUTE-001 - Introduced the :route application and branch-only Android checks.
   Reuses the Gradle catalog while keeping a separate package and installation.
 - RZ-ROUTE-002 - Implemented a monotonic guided timer with Standard, Short and Priority plans.
@@ -15,9 +21,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 - RZ-ROUTE-004 - Added Today, plan editing, timing, confirmation, optional effort and history screens.
   Route owns start and confirmation for both slots.
 - RZ-ROUTE-005 - Added opt-in afternoon exact alarms with preparation and completion follow-up.
-  Lock screen, audio, reboot and power management checks remain in RZ-ROUTE-007.
+  RZ-ROUTE-007 retains the intended-phone checks for lock screen, audio, reboot and power management after the M2 changes.
 - RZ-ROUTE-006 - Added optional morning-only Firebase writer, sample rules and read-only JS observer.
-  Live deployment and enabling a practice gate are separate. No AlgoRecall files changed.
+  RZ-ROUTE-027 covers cross-client contract verification and RZ-ROUTE-028 covers authorized private configuration and selective activation.
 
 - RZ-NOTIFY-001 - Fix notifications only firing when app is open. Root cause: `WorkScheduler.scheduleReminder` used `ExistingWorkPolicy.REPLACE` unconditionally, so every `MainActivity.onCreate` call cancelled a pending (possibly Doze-delayed) reminder and pushed it to the next day.
   Fix: `scheduleReminder` now takes an explicit `policy` param. The suspend overload (MainActivity startup + ReminderWorker re-schedule) passes `KEEP` so pending jobs are never cancelled by app opens. The non-suspend overload (SettingsScreen, user changed reminder time) continues to pass `REPLACE` to update the schedule. `WorkScheduler.kt` only — no other files changed.

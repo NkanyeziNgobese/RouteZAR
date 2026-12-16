@@ -2,7 +2,18 @@ name: Route Android checks
 on:
   push:
     branches: [feature/route-routines]
-    paths: ['route/**', '.github/workflows/route.yml', 'settings.gradle.kts']
+    paths:
+      - 'route/**'
+      - 'app/**'
+      - '.github/workflows/route.yml'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/libs.versions.toml'
+      - 'gradle/gradle-daemon-jvm.properties'
+      - 'gradle/wrapper/**'
+      - 'gradlew'
+      - 'gradlew.bat'
 permissions:
   contents: read
 jobs:
@@ -17,8 +28,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Record launcher and daemon JVM
+        run: |
+          java -version
+          bash gradlew --version
       - run: node --test route/bridge/*.test.mjs
-      - run: bash gradlew :route:testDebugUnitTest :route:assembleDebug --no-daemon
+      - run: bash gradlew :route:testDebugUnitTest :route:lintDebug :route:assembleDebug :app:testDebugUnitTest --no-daemon --info
       - uses: actions/upload-artifact@v4
         with:
           name: route-debug

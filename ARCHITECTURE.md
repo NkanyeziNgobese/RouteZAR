@@ -6,26 +6,62 @@ This file is the live architecture map for RouteZAR internals.
 - Use it as the source of truth for screen ownership, persistence, automation, balance mutation paths, and model boundaries.
 - `CONTEXT.md` owns current product state and handoff notes.
 - `PLAN.md` owns pending task tracking only.
-- RouteZAR is a single-app Android repository, so this root `ARCHITECTURE.md` is the app-local architecture doc.
+- The two Android apps share the Gradle project and toolchain. Their application IDs, app sandboxes, persistence, workers and runtime permissions are independent.
 
-## Route routines application
+| Module | Namespace and application ID | Current storage |
+| --- | --- | --- |
+| `:app` · RouteZAR transport | `com.example.routezar` for both | DataStore `transport_prefs`, owned by `TransportPreferences.kt` |
+| `:route` · Route habit accountability | Namespace `za.route`, application ID `za.route.routines` | Private SharedPreferences `route_v1` |
 
-The :route module (package za.route, application ID za.route.routines) shares no transport code,
-workers, preferences or permissions with :app. It adds an independent Compose launcher.
-- Routine.kt owns the immutable plan, session, SAST dates, completion and morning eligibility.
-- MainActivity.kt owns foreground monotonic ticks and lifecycle pause. Screens.kt renders Compose UI.
-- Reminders.kt owns process-local state, route_v1 preferences, one exact alarm and its playback service.
-  Checkpoints are separate from completed entries and saved on transitions and five-second boundaries.
-  Alarms are opt-in. The receiver rechecks persisted deadlines and schedules the next reminder.
-- MorningSync.kt sends only a qualifying submitted morning receipt when Firebase is configured.
-  The bridge directory contains an example pairing policy, observer and focused Node tests.
-  The consumer must never mutate learning state or treat all routines as prerequisites.
-- Route test instructions and known limitations live in route/README.md.
+## Route prototype on the feature branch
 
-## Project Shape
+- `Routine.kt` defines one editable exercise plan with Standard, Short and Priority and two daily Johannesburg slots. Morning has no alarm. `MainActivity.kt` owns the foreground timer and lifecycle pause, and `Screens.kt` renders Today, Editor, Timer, Review and History. Explicit submission writes a prototype history entry.
+- `Reminders.kt` owns the process singleton, `route_v1` journal and checkpoint, and the opt-in afternoon alarm. It uses one exact alarm token and a foreground playback service. The prototype can discard unfinished attempts on rollover and can render Saved before its asynchronous write is durable.
+- With private Firebase configuration, `MorningSync.kt` can publish a prototype receipt at `route_v1/morning/YYYY-MM-DD` based on the fixed Morning slot. The bridge contains sample rules and a read-only JavaScript observer. Private deployment and an AlgoRecall consumer are unverified. See [Route setup and prototype limitations](route/README.md).
+- The audit verified Route JVM tests, Node tests, debug assembly and transport JVM tests. Lint failed at `InvalidFragmentVersionForActivityResult`. Intended-phone alarm, permission, audio, lifecycle and accessibility checks are pending. See [verification by milestone](route_architecture_and_plan_amendment_report.md#expected-verification).
+
+## Route proposed architecture
+
+This design is pending in [PLAN.md](PLAN.md). Keep Kotlin, Compose Material 3, AlarmManager and Firebase Realtime Database in `:route`. Use ordinary Kotlin packages, a small UI controller or ViewModel, a manually wired app-scoped composition root, a pure transition engine, a repository and injected platform adapters. Additional Gradle modules, a DI framework, microservices and event sourcing are deferred absent a concrete requirement.
+
+| Boundary | Proposed ownership |
+| --- | --- |
+| Domain and timing | Use stable identities for habit, routine, exercise, variant and definition version, occurrence template, dated occurrence, attempt, confirmed completion and optional prerequisite binding. The dated key is template ID plus Johannesburg service date. Lifecycle and outcomes are separate for occurrence and attempt. Permit multiple outstanding occurrences and one active guided attempt. Settle each command at its timestamp. Use wall time for service date and history, monotonic elapsed time for within-boot accounting, and interval presentation evidence to prevent credit across unseen boundaries. |
+| Repository | One Route-private Room database for definitions and snapshots, occurrences, attempt checkpoints/results, terminal outcomes, completion and timestamped reminder evidence. Persist baseline targets, extensions, accounted duration, rest outcomes and pauses/interruptions independently. Enforce one completion per occurrence with a uniqueness constraint and transaction. Show Saved after commit and resolve a retried confirmation to its existing completion. |
+| Legacy import | A versioned replay-safe read of `route_v1` maps retained records to stable IDs. Preserve the source through verified migration and retain it as read-only recovery evidence. Isolate malformed checkpoints, preserve corrupt material where practical and mark absent measurements or truncated history as unknown. Cut over every production mutation path together. |
+| Android and Compose | The controller projects Today, Editor, Active, Review, committed Saved and History. Activity, receivers and services translate platform events into typed commands. The local cutover keeps a repository-backed afternoon alarm bridge if verified, or exposes a temporary limitation until M2. The fixed-slot prototype Firebase publisher is disabled at cutover. |
+| Alarm scheduling and playback | Persist target occurrence, stage, generation, original due time and preparation/repeat deadlines before scheduling exact work. Reconcile desired state with the OS without moving due deadlines. One playback service reports launch/playback/focus outcomes. Conflicts preserve each obligation and deadline. Reject obsolete callbacks and bind notification interactions to the occurrence. WorkManager is available for deferred receipt delivery. |
+| Selective prerequisite | Route owns start, execution and confirmation. Commit eligible completion and immutable delivery intent together. A paired writer sends a minimal versioned receipt with trusted server acceptance time and immutable replay semantics. A separate read-only identity can unlock only selected practice entry points after fresh authorization. AlgoRecall’s learning data, SRS, review history and capacity-aware scheduling stay local. The consumer offers no exercise start, finish or manual duration entry. Activation follows a separate repo audit and joint contract verification. |
+
+### Initial proposed product policies
+
+| Area | Default for the initial implementation |
+| --- | --- |
+| Service day | Use `Africa/Johannesburg` calendar dates. At midnight an unfinished eligible occurrence becomes missed and retains its attempt evidence, including an unsubmitted review. Preserve terminal outcomes across clock changes. Historical coverage begins where an effective schedule or stored occurrence proves eligibility. |
+| Attempts and overrides | Preserve measured progress on interruption and require explicit resume. Abandonment keeps the occurrence eligible for another attempt while its window is open. Override ends enforcement and records an override without completion. If an attempt is active, retain its evidence and close it with the override reason. A morning override never unlocks AlgoRecall. |
+| Variants and history | All approved variants can satisfy their corresponding occurrence. Routine edits preserve earlier definition versions and exercise results. Avoid silent deletion of history. Effort is optional and session-level. |
+| Alarm policy | Morning exercise requires no alarm. Afternoon uses persistent enforcement when enabled. Carry forward 18:00 Johannesburg time, 10-minute preparation, acknowledgement before starting from the initial Due prompt, two-minute follow-ups, a one-minute review prompt and bounded playback as initial defaults. Support early start and start during prep. Lock-screen notifications open the relevant occurrence. |
+| Optional integration | New habits and templates have no prerequisite by default. Only explicitly selected instances of the designated morning exercise template can satisfy the first AlgoRecall prerequisite after confirmation. The proposed first acceptance window is the matching Johannesburg day, enforced with trusted server time. An expired first delivery cannot unlock. Exact replay can resolve to the immutable accepted receipt. Disconnect or unverified freshness stays locked. |
+
+### Decisions and when they matter
+
+| Decision | When needed |
+| --- | --- |
+| Whether afternoon clock hours should follow travel, or acknowledgement, repeat or lock-screen actions should differ from the defaults | RZ-ROUTE-016/019. Proceed with the initial defaults. RZ-ROUTE-007 needs the intended phone model, OS and power settings for sign-off. |
+| Whether AlgoRecall needs a narrower morning window or an offline grace period | RZ-ROUTE-020/022. Start with the matching Johannesburg day. Changes need shared fixtures and server-side validation. Verify RTDB rules can enforce trusted bounds before activation. |
+| Exact DSA/SQL entry points, reader account, re-pairing authority and behavior of an already-open practice session on disconnect or rollover | RZ-ROUTE-026–028. Fresh entry defaults to locked without fresh same-day authorization. The audit and owner selection determine affected entry points and active-session behavior. |
+| Which second habit to support and whether Priority needs user-defined ordering | RZ-ROUTE-029/030. Reuse the current guided execution kind and order by default. |
+| Whether to treat overrides as excused in a separate rate and offer retention/backup controls beyond export | RZ-ROUTE-032/035. Report known counts separately and retain available data without automatic pruning. |
+
+### Pending device evidence and deferred scope
+
+Force-stop, pre-unlock boot, OEM power policy, exact-alarm access, notification/channel settings, DND, focus, audio route and volume may prevent delivery or audible playback. Service/notification state and audio heard are separate observations. RZ-ROUTE-007 owns alarm checks on the intended phone with supplemental API coverage. RZ-ROUTE-037 owns adaptive UI/accessibility verification.
+
+Generic non-exercise execution, broader habit-management options, historic Firebase backfill, full-screen alarm takeover, automatic backup/restore and analytics without recorded evidence are deferred. The local workflow can ship independently of the practice adapter.
+
+## Transport project shape (`:app`)
 - Root Gradle project: `RouteZAR`
-- Android module: `:app`
-- Package: `com.example.routezar`
+- Namespace and application ID: `com.example.routezar`
 - Main activity: `app/src/main/java/com/example/routezar/MainActivity.kt`
 - UI toolkit: Jetpack Compose with Material 3
 - Persistence: AndroidX DataStore Preferences
@@ -175,12 +211,12 @@ Totals only count enabled legs, and negative fares normalize to zero. Missing tr
 - `ManualTripHistorySource.ONCE_OFF`
 - `ManualTripHistorySource.MORNING_COMMUTE`
 - `ManualTripHistorySource.EVENING_COMMUTE`
-- `ManualTripRecord(id, type, amount, note, timestampMillis, source, serviceDateKey, balanceAfter)`
+- `ManualTripRecord(id, type, amount, note, timestampMillis, source, serviceDateKey, balanceAfter, legIndex)`
 - `ManualTripDraft(type, amountInput, noteInput)`
 
 Visible manual history is a JSON array under the existing `manual_trips_json` key. Older records without `source` deserialize as `ONCE_OFF` trips so existing Add Trip history remains readable and reversible.
 
-`recordManualTrip(...)` prepends an `ONCE_OFF` record and stores `balanceAfter` as the recorded balance after the deduction. `recordManualCommuteDeduction(...)` prepends a `MORNING_COMMUTE` or `EVENING_COMMUTE` record with `serviceDateKey` set to the deduction date and `balanceAfter` set to the recorded balance after the deduction.
+`recordManualTrip(...)` prepends an `ONCE_OFF` record and stores `balanceAfter` as the recorded balance after the deduction. `recordNextManualCommuteLegDeduction(...)` prepends a `MORNING_COMMUTE` or `EVENING_COMMUTE` record with the leg index, service date and balance after the deduction. History can still contain legacy period records.
 
 `reverseManualHistoryEntry(entryId)` is the shared visible-history correction path. It finds the entry by `id`, refunds the stored amount, removes the record in the same DataStore edit, and clears matching manual commute period state when the reversed entry is the currently guarded commute deduction. Calling it again for the same entry cannot refund twice because the entry has already been removed.
 
@@ -308,5 +344,4 @@ Preferred commands:
 
 ## Deferred Architecture
 - Forecasting that accounts for holidays, unavailable days, or planned trips.
-- Optional per-leg commute transaction detail.
 - More formal navigation if the current screen-key switch becomes too brittle.

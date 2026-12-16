@@ -5,9 +5,10 @@ This document defines the operating workflow for AI agents and contributors work
 **Critical rule: nothing should be implemented if it is not in `PLAN.md`.**
 
 ## Documentation Model
-RouteZAR is a single-app Android repository, not a multi-app workspace. The root docs are therefore both repo-level and app-local docs:
+This repository contains two independently installable Android applications. The root docs cover `:app` (RouteZAR transport) and `:route` (Route accountability). The Route setup guide lives in `route/README.md`.
 
 - `PLAN.md` - pending implementation tasks only
+- [`AGENT_ROUTING.md`](AGENT_ROUTING.md) - agent selection, model tiers, and escalation rules
 - `DONE_TASKS.md` - compressed completed-task history
 - `CONTEXT.md` - current product state and durable handoff
 - `ARCHITECTURE.md` - screen ownership, persistence, automation, models, and boundaries
@@ -42,9 +43,7 @@ For completed-task history or to avoid repeating already-finished work, read:
 - Each pending task must name exactly one recommended agent and exactly one recommended model.
 - If implementation, review, polish, or follow-up analysis would require a second model, split that work into a separate task with its own task ID before doing it.
 - Do not assign supporting agents or supporting models to the same task.
-- For RouteZAR planning purposes, treat Claude Sonnet 4.6 and GPT-5.4 as regular-cost peer options unless a newer explicit pricing update is documented.
-- Treat GPT-5.5 as a premium model relative to GPT-5.4 and Sonnet 4.6; use it only when the task risk or complexity justifies the higher spend.
-- Treat Opus-class assignments as premium choices that need stronger task justification than Sonnet or GPT-5.4.
+- Use the [Agent Routing guide](AGENT_ROUTING.md) to choose the agent and model and record the reason for a premium assignment.
 
 ## Completion Rules
 When a task is completed:
@@ -56,7 +55,7 @@ When a task is completed:
 - Update `BUGS.md` when a recurring or high-impact bug is fixed.
 - Summarize changed files, implemented behavior, verification, and next recommended steps.
 
-## RouteZAR Engineering Guardrails
+## RouteZAR Transport Engineering Guardrails (`:app`)
 - `TransportPreferences.kt` is the persistence boundary for transport state.
 - DataStore `transport_prefs` is the authoritative local store.
 - Startup code must never write balance unconditionally.
