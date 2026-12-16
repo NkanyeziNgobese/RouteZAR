@@ -12,7 +12,9 @@ When a task is completed, remove it from Pending and add a compressed two-line s
 Task IDs use `RZ-<TRACK>-<NNN>`, for example `RZ-CALENDAR-001`, `RZ-TRIPS-001`, `RZ-DEDUCTIONS-001`, and `RZ-DOCS-001`.
 
 ## Current Focus
-Weekend and holiday commute deduction bypass with settings override (RZ-DEDUCTIONS-005, RZ-DEDUCTIONS-006).
+Route exercise routines in a separate application module. Preserve the transport app.
+
+Existing commute track: Weekend and holiday commute deduction bypass with settings override (RZ-DEDUCTIONS-005, RZ-DEDUCTIONS-006).
 
 ## Agent Steering Guide
 Codex is the default for implementation, Kotlin/Compose wiring, persistence changes, WorkManager logic, tests, and docs patches.
@@ -55,6 +57,35 @@ Cost-control rule:
 - Use the best-fit regular model first. For RouteZAR planning, GPT-5.4 and Sonnet 4.6 are the normal peer choices. Treat GPT-5.5 and Opus 4.7 as premium spend, and do not assign them unless the task risk genuinely warrants that tier; if it does, define a separate higher-tier task explicitly.
 
 ## Pending Tasks
+
+- **RZ-ROUTE-001** - Add an isolated :route Android app using this project's SDK and Compose catalog. Keep :app and transport_prefs intact. Include a build guide and launcher.
+  - **Recommended Agent**: Codex
+  - **Recommended Model**: GPT-5.4
+
+- **RZ-ROUTE-002** - Implement pure timed session state and JVM tests. Include standard, short and priority variants, pause, extend, skip rest, elapsed-only accounting and a separate review step.
+  - **Recommended Agent**: Codex
+  - **Recommended Model**: GPT-5.4
+
+- **RZ-ROUTE-003** - Persist session checkpoints, plan settings and daily completion in Route private storage. Test restoration, rollover and morning-only eligibility.
+  - **Recommended Agent**: Codex
+  - **Recommended Model**: GPT-5.4
+
+- **RZ-ROUTE-004** - Build Compose Today, plan editor, timer, review and history. Support exercise timing in minutes and seconds and effort entry. No laptop-side completion.
+  - **Recommended Agent**: Codex
+  - **Recommended Model**: GPT-5.4
+
+- **RZ-ROUTE-005** - Add opt-in daily afternoon alarm with acknowledgement, preparation deadline, start escalation, completion reminder and explicit override. Include reboot recovery and permission diagnostics.
+  - **Recommended Agent**: Codex
+  - **Recommended Model**: GPT-5.4
+
+- **RZ-ROUTE-006** - Supply a private, optional Firebase Realtime Database integration for a morning receipt and a read-only consumer example. Keep other habits out of the gate. No project secrets.
+  - **Recommended Agent**: Codex
+  - **Recommended Model**: GPT-5.4
+
+- **RZ-ROUTE-007** - Verify Gradle tests and debug assembly, then smoke test alarms on a physical phone. Verify both clients with the intended private Firebase project before enabling the AlgoRecall gate.
+  - **Recommended Agent**: Codex
+  - **Recommended Model**: GPT-5.4
+
 
 - **RZ-DEDUCTIONS-005** - Persistent manual commute override state and Settings UI
   - **Recommended Agent**: Codex
