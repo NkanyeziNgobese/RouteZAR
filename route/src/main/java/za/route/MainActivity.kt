@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
             Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED ->
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            Build.VERSION.SDK_INT >= 31 && !getSystemService(AlarmManager::class.java).canScheduleExactAlarms() ->
+            Build.VERSION.SDK_INT >= 31 && !(getSystemService(ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms() ->
                 startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
             Build.VERSION.SDK_INT >= 26 -> startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
@@ -125,7 +125,10 @@ class MainActivity : ComponentActivity() {
             if (visible) sync.connect(this@MainActivity, store)
         }
         LaunchedEffect(prompt?.signal) {
-            if (prompt != null && s == null) page = "Afternoon"
+            if (prompt != null && s == null) {
+                page = "Afternoon"
+                if (prompt.signal == Signal.Due) variant = Variant.Standard
+            }
         }
         LaunchedEffect(j.day) { confirm = false }
         val alarm = prompt != null && s == null
@@ -183,7 +186,7 @@ class MainActivity : ComponentActivity() {
                             val due = System.currentTimeMillis() + left * 1000L - next.elapsed + 60000L
                             val updated = if (a.slot == Slot.Afternoon && !next.paused)
                                 current.prompt?.copy(at = due) else current.prompt
-                            if (a.paused) store.quiet()
+                            if (a.paused && a.slot == Slot.Afternoon) store.quiet()
                             store.save(current.copy(active = next, prompt = updated))
                         }
                     }, { confirm = true })

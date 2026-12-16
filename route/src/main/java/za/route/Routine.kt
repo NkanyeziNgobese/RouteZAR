@@ -116,10 +116,11 @@ data class Journal(
     fun begin(slot: Slot, variant: Variant, now: Long): Journal {
         if (active != null || done(slot) || localDate(now) != day) return this
         if (slot == Slot.Morning && prompt != null) return this
+        if (slot == Slot.Afternoon && prompt?.signal == Signal.Due) return this
         val selected = plan.select(variant)
         if (selected.isEmpty()) return this
         return copy(active = Session(slot, variant, now, selected, plan.rest),
-            prompt = if (slot == Slot.Afternoon && plan.alarm)
+            prompt = if (slot == Slot.Afternoon && plan.alarm && !handled)
                 Prompt(Signal.Finish, now + (selected.sumOf { it.seconds } +
                     (selected.size - 1) * plan.rest + 60) * 1000L,
                     prompt?.ack ?: 0, prompt?.rings ?: 0) else null)

@@ -1,0 +1,21 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "route_v1": {
+      "morning": {
+        "$day": {
+          ".read": "auth != null && auth.uid === 'REPLACE_READER_UID'",
+          ".write": "auth != null && auth.uid === 'REPLACE_PHONE_UID' && newData.exists()",
+          ".validate": "newData.hasChildren(['date', 'slot', 'complete', 'seconds', 'variant']) && $day.matches(/^\\d{4}-\\d{2}-\\d{2}$/)",
+          "date": { ".validate": "newData.val() === $day" },
+          "slot": { ".validate": "newData.val() === 'morning'" },
+          "complete": { ".validate": "newData.val() === true" },
+          "seconds": { ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 43200" },
+          "variant": { ".validate": "newData.val() === 'Standard' || newData.val() === 'Short' || newData.val() === 'Priority'" },
+          "$other": { ".validate": false }
+        }
+      }
+    }
+  }
+}

@@ -41,3 +41,13 @@ test('only connected receipts can release practice, rollover fails closed and li
   } finally {stop()}
   assert.equal(hooks.size,0)
 })
+test('rules template keeps the reader and phone separate, no global access', async () => {
+  const {readFile} = await import('node:fs/promises')
+  const {rules} = JSON.parse(await readFile(new URL('database.rules.json',import.meta.url),'utf8'))
+  assert.equal(rules['.read'],false)
+  assert.equal(rules['.write'],false)
+  const daily = rules.route_v1.morning.$day
+  assert.match(daily['.read'], /REPLACE_READER_UID/)
+  assert.match(daily['.write'], /REPLACE_PHONE_UID/)
+  assert.equal(daily.$other['.validate'],false)
+})

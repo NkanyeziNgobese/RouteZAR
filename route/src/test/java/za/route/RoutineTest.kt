@@ -54,4 +54,38 @@ class RoutineTest {
         assertNull(a.today(localDate(now + 86400000)).active)
         assertTrue(j.plan.nextAlarm(now, true) > j.plan.nextAlarm(now, false))
     }
+
+    @Test fun alarmsAreExplicitAndOnlyForAfternoons() {
+        val enabled = j.copy(plan = Plan(alarm = true))
+        assertNull(enabled.begin(Slot.Morning, Variant.Priority, now).prompt)
+        val due = enabled.copy(prompt = Prompt(Signal.Due, now))
+        assertNull(due.begin(Slot.Afternoon, Variant.Short, now).active)
+        val ready = enabled.copy(prompt = Prompt(Signal.Prepare, now + 600000, now))
+        val a = ready.begin(Slot.Afternoon, Variant.Priority, now)
+        assertEquals(Signal.Finish, a.prompt?.signal)
+        assertEquals(now + 190000L, a.prompt!!.at)
+        assertEquals(now, a.prompt.ack)
+        assertNull(a.receipt)
+    }
+    @Test fun noBreakAndPartialAttemptNeverSaveEarly() {
+        val x = j.copy(plan = Plan(rest = 0)).begin(Slot.Morning, Variant.Priority, now)
+        val s = x.active!!.advance(60000)
+        assertFalse(s.resting)
+        assertFalse(s.review)
+        assertEquals(60, s.remaining)
+        assertNull(x.copy(active = s).submit(now + 60000, 5).receipt)
+        val final = x.copy(active = s.advance(60000))
+        assertNull(final.submit(now + 120000, 11).receipt)
+        assertNull(final.submit(now + 86400000, 5).receipt)
+        assertNotNull(final.submit(now + 120000, 5).receipt)
+    }
+    @Test fun calendarBoundaryAndSkippedDay() {
+        assertEquals("2024-01-01", day)
+        assertEquals("2024-01-01 18:00", localDate(j.plan.nextAlarm(now, false), "yyyy-MM-dd HH:mm"))
+        assertEquals("2024-01-02 18:00", localDate(j.plan.nextAlarm(now, true), "yyyy-MM-dd HH:mm"))
+        val skipped = j.copy(overrides = listOf(now))
+        assertTrue(skipped.handled)
+        assertFalse(skipped.done(Slot.Afternoon))
+        assertFalse(skipped.today(localDate(now + 86400000)).handled)
+    }
 }

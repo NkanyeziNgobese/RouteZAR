@@ -1,0 +1,6 @@
+<resources>
+    <string name="google_app_id" translatable="false">REPLACE_ANDROID_APP_ID</string>
+    <string name="google_api_key" translatable="false">REPLACE_ANDROID_API_KEY</string>
+    <string name="firebase_database_url" translatable="false">REPLACE_HTTPS_DATABASE_URL</string>
+    <string name="project_id" translatable="false">REPLACE_PROJECT_ID</string>
+</resources>

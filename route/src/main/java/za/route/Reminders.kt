@@ -23,16 +23,20 @@ class Store private constructor(private val app: Context) {
     private val prefs = app.getSharedPreferences("route_v1", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
     private val saved = prefs.getString("journal", null)?.let { json.decodeFromString<Journal>(it) }
+    private val checkpoint = prefs.getString("session", null)?.let { json.decodeFromString<Session>(it) }
     var data by mutableStateOf((saved ?: Journal(localDate(now()))).let {
-        it.copy(active = it.active?.pause()).today(localDate(now()))
+        it.copy(active = (checkpoint ?: it.active)?.pause()).today(localDate(now()))
     })
         private set
-    private val manager = app.getSystemService(AlarmManager::class.java)
-    private val notifications = app.getSystemService(NotificationManager::class.java)
+    private val manager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    private val notifications = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val pending get() = PendingIntent.getBroadcast(app, ID,
         Intent(app, AlarmReceiver::class.java).setAction(FIRE), FLAGS)
 
     init {
+        if (saved?.day != data.day) {
+            prefs.edit().remove("session").putString("journal", json.encodeToString(data)).apply()
+        }
         if (Build.VERSION.SDK_INT >= 26) notifications.createNotificationChannel(
             NotificationChannel(CHANNEL, "Afternoon routine", NotificationManager.IMPORTANCE_HIGH)
                 .apply { setSound(null, null) })
@@ -43,8 +47,20 @@ class Store private constructor(private val app: Context) {
         (Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms())
 
     fun save(next: Journal, reschedule: Boolean = true) {
+        val previous = data
         data = next
-        prefs.edit().putString("journal", json.encodeToString(next)).apply()
+        val edit = prefs.edit()
+        // Keep history out of the hot timer path. Both keys commit in one edit on submit.
+        val changed = previous.copy(active = null) != next.copy(active = null)
+        if (changed || !prefs.contains("journal")) {
+            edit.putString("journal", json.encodeToString(next.copy(active = null)))
+        }
+        val a = previous.active
+        val b = next.active
+        if (!reschedule && !changed && a != null && b != null && !b.paused && !b.review &&
+            a.index == b.index && a.resting == b.resting && a.elapsed / 5000 == b.elapsed / 5000) return
+        if (b == null) edit.remove("session") else edit.putString("session", json.encodeToString(b))
+        edit.apply()
         if (reschedule) schedule()
     }
 
@@ -89,6 +105,11 @@ class Store private constructor(private val app: Context) {
         val j = data.today(localDate(time))
         if (j.handled || localDate(next) != j.day) {
             save(j)
+            return
+        }
+        if (j.active?.slot == Slot.Afternoon && !j.active.paused && !j.active.review &&
+            j.prompt != null) {
+            save(j.copy(prompt = j.prompt.copy(at = time + 60000)))
             return
         }
         if (j.active?.slot == Slot.Morning) {
