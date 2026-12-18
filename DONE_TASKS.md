@@ -6,6 +6,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-REPO-001 - Moved three untracked review ZIPs from the nested worktree into the ignored captures directory.
+  Verified that neither worktree lists those archives as untracked; the archives remain available locally.
+
 - RZ-DOCS-006 - Moved agent and model routing into `AGENT_ROUTING.md` and linked it from the plan and workflow docs.
   Set Sonnet and Terra as normal, Opus and Sol as premium, and limited Astra to justified exceptions. Updated both pending Codex tasks to Terra.
 
