@@ -11,10 +11,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -191,19 +190,36 @@ class RouteSessionCoordinatorRoomTest {
         val afternoon = materialize(ExerciseSeed.afternoon)
         val state = review(start(morning))
         rejects(SessionRejection.ANOTHER_ATTEMPT_ACTIVE, send(SessionCommand.Start(afternoon, ExerciseSeed.standard)))
-        val second = create(repo)
-        val outcomes = listOf(coordinator to 4, second to 7).map { (owner, effort) ->
-            async { owner.dispatch(SessionCommand.Confirm(state.controls, effort)).result.await() as SessionOutcome.Saved }
-        }.awaitAll().map { it.confirmation }
-        assertEquals(1, outcomes.count { !it.alreadyCommitted })
-        assertEquals(outcomes[0].saved, outcomes[1].saved)
+        val activeRead = CompletableDeferred<StoredCheckpoint?>()
+        val resumePreparation = CompletableDeferred<Unit>()
+        val second = create(object : SessionStore by repo {
+            override suspend fun activeCheckpoint(): StoredCheckpoint? {
+                val active = repo.activeCheckpoint()
+                activeRead.complete(active)
+                resumePreparation.await()
+                return active
+            }
+        })
+        val overlapping = second.dispatch(SessionCommand.Confirm(state.controls, 7))
+        assertEquals(state, withTimeout(10_000) { activeRead.await() })
+        val first = (send(SessionCommand.Confirm(state.controls, 4)) as SessionOutcome.Saved).confirmation
+        assertFalse(first.alreadyCommitted)
+        assertEquals(4, first.saved.effort)
+        resumePreparation.complete(Unit)
+        val outcome = withTimeout(10_000) { overlapping.result.await() }
+        val rejection = outcome as? SessionOutcome.Rejected
+        assertTrue("Expected Saved, got ${outcome::class.simpleName}: ${rejection?.reason}: ${rejection?.detail}",
+            outcome is SessionOutcome.Saved)
+        val repeated = (outcome as SessionOutcome.Saved).confirmation
+        assertEquals(first.copy(alreadyCommitted = true), repeated)
+        assertEquals(ConfirmationStatus.Committed(repeated), overlapping.confirmation?.value)
         val final = checkNotNull(repo.checkpoint(state.checkpoint.attempt.id))
         assertEquals(state.checkpoint.results, final.checkpoint.results)
         assertEquals(OccurrenceOutcome.OPEN, repo.occurrence(afternoon)?.outcome)
         reopen()
         shiftWall(DAY_MILLIS)
         val saved = send(SessionCommand.RestoreAttempt(state.checkpoint.attempt.id)) as SessionOutcome.Saved
-        assertEquals(outcomes.first().saved, saved.confirmation.saved)
+        assertEquals(first.saved, saved.confirmation.saved)
         val replay = send(SessionCommand.Confirm(state.controls.copy(storageVersion = 0), 10)) as SessionOutcome.Saved
         assertEquals(saved, replay)
         assertEquals(final, repo.checkpoint(state.checkpoint.attempt.id))
@@ -411,6 +427,33 @@ class RouteSessionCoordinatorRoomTest {
         assertEquals(0, count("sqlite_master WHERE name LIKE '%receipt%'"))
     }
 
+    @Test fun importedReviewRestartCompletesFreshGuidedRoutineDurably() = runBlocking<Unit> {
+        val day = JohannesburgDay.at(NOON)
+        val prototype = Session(Slot.Morning, Variant.Standard, NOON, listOf(Move("Historic", 8)), 10, index = 1)
+        replay(Journal(day), prototype)
+        val id = materialize()
+        val imported = (send(SessionCommand.Restore) as SessionOutcome.Overview).session.importedSessions.single()
+        assertEquals(LegacyRecoveryAction.INSPECT_UNSUBMITTED_REVIEW, imported.action)
+        assertTrue(imported.canRestart)
+        val fresh = updated(send(SessionCommand.RestartImported(id, ExerciseSeed.standard, checkNotNull(imported.session).id)))
+        assertEquals(IntervalKind.COUNTDOWN, fresh.checkpoint.interval?.kind)
+        assertEquals(0L, fresh.checkpoint.interval?.accountedMillis)
+        assertTrue(fresh.checkpoint.results.isEmpty())
+        assertTrue(fresh.checkpoint.suspensionResults.isEmpty())
+        assertEquals(0, count("completions"))
+
+        val guidedReview = review(fresh)
+        assertEquals(2, guidedReview.checkpoint.results.count { it.interval.kind == IntervalKind.EXERCISE })
+        val saved = send(SessionCommand.Confirm(guidedReview.controls)) as SessionOutcome.Saved
+        assertEquals(fresh.checkpoint.attempt.id, saved.confirmation.saved.completion.attemptId)
+        reopen()
+        val restored = send(SessionCommand.RestoreAttempt(fresh.checkpoint.attempt.id)) as SessionOutcome.Saved
+        assertEquals(saved.confirmation.saved, restored.confirmation.saved)
+        assertEquals(guidedReview.checkpoint.results, checkNotNull(repo.checkpoint(fresh.checkpoint.attempt.id)).checkpoint.results)
+        assertEquals(1, count("completions"))
+        assertEquals(0, count("prerequisite_bindings"))
+    }
+
     @Test fun importedReviewRestartRejectsStaleVariantConflictsAndTerminalOutcomes() = runBlocking<Unit> {
         val day = JohannesburgDay.at(NOON)
         val prototype = Session(Slot.Morning, Variant.Standard, NOON, listOf(Move("Historic", 8)), 10, index = 1)
@@ -420,10 +463,15 @@ class RouteSessionCoordinatorRoomTest {
         val fact = checkNotNull(first.session).id
         rejects(SessionRejection.INELIGIBLE_LEGACY, send(SessionCommand.RestartImported(id, ExerciseSeed.standard, "stale")))
         rejects(SessionRejection.INVALID_TRANSITION, send(SessionCommand.RestartImported(id, za.route.domain.VariantId("not-approved"), fact)))
-        replay(Journal(day), prototype.copy(elapsed = 1))
+        val replacement = prototype.copy(moves = listOf(Move("Different target", 9)))
+        replay(Journal(day), replacement)
+        val replacementRecovery = (send(SessionCommand.Restore) as SessionOutcome.Overview).session.importedSessions.single()
+        assertEquals(LegacyRecoveryAction.INSPECT_UNSUBMITTED_REVIEW, replacementRecovery.action)
+        assertTrue(replacementRecovery.canRestart)
+        val current = checkNotNull(replacementRecovery.session).id
+        assertNotEquals(fact, current)
         rejects(SessionRejection.INELIGIBLE_LEGACY, send(SessionCommand.RestartImported(id, ExerciseSeed.standard, fact)))
-        val current = checkNotNull((send(SessionCommand.Restore) as SessionOutcome.Overview).session.importedSessions.single().session).id
-        replay(Journal(day, entries = listOf(legacyEntry(Slot.Morning, NOON), legacyEntry(Slot.Morning, NOON + 400))), prototype.copy(elapsed = 1))
+        replay(Journal(day, entries = listOf(legacyEntry(Slot.Morning, NOON), legacyEntry(Slot.Morning, NOON + 400))), replacement)
         rejects(SessionRejection.UNRESOLVED_LEGACY, send(SessionCommand.RestartImported(id, ExerciseSeed.standard, current)))
     }
 

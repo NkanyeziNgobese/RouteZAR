@@ -6,6 +6,8 @@ This file tracks recurring or high-impact bugs we have fixed, plus the root caus
 
 A stale interval token can make a foreground departure disappear at a timer boundary. A confirmation acknowledgement can also disappear after the transaction commits. The durable coordinator targets departure by attempt, settles with the captured reading against the latest checkpoint, and resolves confirmation retries by persisted identity. Preserve these behaviors when the production adapters adopt the coordinator in RZ-ROUTE-014. [Lifecycle and confirmation contract](route/session-coordinator.md)
 
+A concurrent confirmation could return `STALE_COMMAND` when a second coordinator read an active Review, then tried to recover it after the first coordinator had submitted it. The rejection path now looks up the original completion by attempt ID when the latest checkpoint is submitted. The Room regression pauses the second request after its active read, commits the first request, then verifies that both requests return the same evidence and only one completion exists.
+
 ## RZ-BUG-001 - Startup balance was overwritten by hardcoded persisted state
 
 **Symptoms**

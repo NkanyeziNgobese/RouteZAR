@@ -89,12 +89,8 @@ internal class RouteSessionCoordinator(
     private suspend fun execute(event: Event): SessionOutcome {
         val command = event.command
         val reading = event.reading
-        if (command is SessionCommand.Confirm || command is SessionCommand.RestoreAttempt) {
-            // This lookup is deliberately first, even for a restored or expired review token.
-            store.committedCompletion(checkNotNull(command.attemptId()))?.let {
-                return SessionOutcome.Saved(ConfirmationResult(it, alreadyCommitted = true))
-            }
-        }
+        // Resolve committed retries before reconciliation, even with expired review controls.
+        resolveCommitted(command)?.let { return it }
         if (command is SessionCommand.Interrupt) departures.addLast(event)
         val missed = store.reconcileExpired(reading.wallMillis)
         prepare(reading)
@@ -176,12 +172,24 @@ internal class RouteSessionCoordinator(
             store.reconcileExpired(event.reading.wallMillis)
             val latest = if (reason == SessionRejection.ANOTHER_ATTEMPT_ACTIVE) store.activeCheckpoint()
                 else event.command.attemptId()?.let { store.checkpoint(it) }
-            SessionOutcome.Rejected(reason, detail, latest)
+            // A competing confirmation can commit between the active read and its recovery.
+            val committed = if (latest?.checkpoint?.attempt?.state == AttemptState.SUBMITTED) {
+                resolveCommitted(event.command)
+            } else null
+            committed ?: SessionOutcome.Rejected(reason, detail, latest)
         } catch (integrity: InvalidRouteEvidence) {
             SessionOutcome.Inspect(integrity.message.orEmpty())
         } catch (failure: SQLiteException) {
             databaseFailure(event, failure)
         }
+
+    private suspend fun resolveCommitted(command: SessionCommand): SessionOutcome.Saved? = when (command) {
+        is SessionCommand.Confirm, is SessionCommand.RestoreAttempt ->
+            store.committedCompletion(checkNotNull(command.attemptId()))?.let {
+                SessionOutcome.Saved(ConfirmationResult(it, alreadyCommitted = true))
+            }
+        else -> null
+    }
 
     private suspend fun databaseFailure(event: Event, failure: SQLiteException): SessionOutcome {
         if (failure.requiresInspection()) return SessionOutcome.Inspect(failure.message.orEmpty())

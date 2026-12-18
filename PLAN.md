@@ -92,7 +92,7 @@ After the local milestone, build the alarm track and the bridge in parallel wher
   - **Automated verification** — `:route:testDebugUnitTest :route:lintDebug` and `:route:connectedDebugAndroidTest` for token identity, due/install/reconcile races, injected permission loss, reboot/time events and terminal-vs-delivery invalidation.
   - **Manual verification** — On a test device compare expected and installed deadlines before/after reopen, denied/regranted exact access, reboot and a clock change.
 
-- **RZ-ROUTE-018** - M2 · Handle playback failures and report delivery evidence
+  #### RZ-ROUTE-018 - M2 · Handle playback failures and report delivery evidence
   - **Recommended Agent** — Codex
   - **Recommended Model** — GPT-6.1 Terra
   - **Objective** — Give an active alarm one recoverable playback owner and accurate delivery status.
@@ -108,7 +108,7 @@ After the local milestone, build the alarm track and the bridge in parallel wher
   - **Automated verification** — `:route:testDebugUnitTest :route:lintDebug` and `:route:connectedDebugAndroidTest` with fake player/focus adapters, failure callbacks, competing generations and service cleanup.
   - **Manual verification** — Exercise broken/missing tone, zero and audible volume, call/focus loss, Bluetooth and denied notifications on available hardware. Complete the remaining matrix in RZ-ROUTE-007.
 
-- **RZ-ROUTE-019** - M2 · Bind notification actions and alarm diagnostics to an occurrence
+  #### RZ-ROUTE-019 - M2 · Bind notification actions and alarm diagnostics to an occurrence
   - **Recommended Agent** — Codex
   - **Recommended Model** — GPT-6.1 Terra
   - **Objective** — Let the user reach and act on the right obligation from Android surfaces.

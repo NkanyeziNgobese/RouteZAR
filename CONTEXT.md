@@ -137,6 +137,8 @@ This file is the durable handoff for RouteZAR work.
 
 ## RZ-ROUTE-013 handoff
 
+- **Correction verified on 2026-12-18.** A stale active read during overlapping confirmations could reject an attempt already submitted by another coordinator. The rejected confirmation now resolves the original committed result by attempt ID. The forced race and both imported-review regressions passed in the API 37 suite, and both process-stop cases passed separately. Evidence is in `captures/RZ-ROUTE-013_correction_closure.zip`.
+
 - `RouteSessionCoordinator` owns ordered commands for the future Route interface. It recovers durable checkpoints, keeps Review available until explicit submission, resolves committed retries by attempt identity, and expires materialized Johannesburg obligations without creating historical rows.
 - Room rechecks effective native and legacy outcomes inside the mutation transaction. Imported reviews are inspection-only, and eligible imported partial sessions can explicitly restart with fresh guided evidence. Schema v2 continues to support the existing v1 upgrade.
 - The prototype remains the active production path. RZ-ROUTE-014 owns the final import fence and adapter wiring, including foreground event capture, visible presentation, and handling committed confirmation results. [Coordinator contract, diagrams and integration](route/session-coordinator.md)

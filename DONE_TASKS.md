@@ -9,6 +9,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-ROUTE-013-CORRECTION - Verified imported review restart through durable fresh evidence and fixed overlapping confirmations to return the original committed result.
+  Verified 46 Route JVM tests, 36 connected tests and both separately driven process-stop cases on API 37, 82 transport JVM tests, five bridge tests, lint and debug assembly. Evidence is in `captures/RZ-ROUTE-013_correction_closure.zip`.
+
 - RZ-ROUTE-013 - Added the unwired Route session coordinator for durable recovery, confirmation, legacy eligibility, and Johannesburg day reconciliation.
   Verified 46 Route JVM tests, 32 Room tests and two process-stop recovery probes on API 37, 82 transport JVM tests, five bridge tests, lint and assembly. [Coordinator and cutover contract](route/session-coordinator.md)
 
