@@ -2,9 +2,9 @@ package za.route.data.migration
 
 import android.content.Context
 import androidx.room.withTransaction
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import za.route.data.CompletionRow
@@ -13,6 +13,7 @@ import za.route.domain.JohannesburgDay
 import za.route.domain.OccurrenceId
 import za.route.domain.OccurrenceOutcome
 import za.route.domain.TemplateId
+import za.route.session.LegacySource
 
 internal enum class LegacyReplay { FIRST_IMPORT, SOURCE_CHANGED, VERIFIED_REPLAY }
 
@@ -37,6 +38,8 @@ internal data class LegacyRecovery(
     val session: LegacyFactRow?,
     val action: LegacyRecoveryAction,
     val canRestart: Boolean,
+    /** Variant and planned moves that the imported attempt used, when the source recorded them. */
+    val definition: LegacyDefinition? = null,
 )
 
 /** The effective history has one outcome per occurrence. All distinct legacy claims remain available. */
@@ -57,9 +60,7 @@ internal class LegacyImporter(private val database: RouteDatabase) {
         replay(readPreferences(context))
     }
 
-    suspend fun readPreferences(context: Context): LegacyInventory = withContext(Dispatchers.IO) {
-        LegacyInventory(context.applicationContext.getSharedPreferences("route_v1", Context.MODE_PRIVATE).all)
-    }
+    suspend fun readPreferences(context: Context): LegacyInventory = LegacySource.capture(context)
 
     suspend fun replay(inventory: LegacyInventory): LegacyImportReport {
         val expected = withContext(Dispatchers.Default) { LegacyDecoder(inventory).decode() }
@@ -129,7 +130,8 @@ internal class LegacyImporter(private val database: RouteDatabase) {
             }
             val canRestart = (action == LegacyRecoveryAction.RESTART_FROM_BEGINNING ||
                 action == LegacyRecoveryAction.INSPECT_UNSUBMITTED_REVIEW) && ledger.activeAttempts().isEmpty()
-            LegacyRecovery(observation, session, action, canRestart)
+            val definition = session?.definitionId?.let(dao::fact)?.let { Json.decodeFromString<LegacyDefinition>(it.payload) }
+            LegacyRecovery(observation, session, action, canRestart, definition)
         }
     }
 

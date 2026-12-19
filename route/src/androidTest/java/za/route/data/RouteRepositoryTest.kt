@@ -102,6 +102,18 @@ class RouteRepositoryTest {
         assertEquals(routine.variants.single(), original.routine.variants.single())
     }
 
+    @Test fun editedConfigurationPersistsWithoutChangingExistingSnapshots() = runBlocking<Unit> {
+        val first = repository.materializeToday(ExerciseSeed.morning.id, TimerReading(now, null)).snapshot!!
+        val draft = ConfigurationDraft(listOf(DraftExercise(null, "Edited", 42, true)), 15, false, 900, 10)
+        repository.saveConfiguration(draft)
+        assertEquals("Edited", repository.overview().routine.variants.first().targets.first().name)
+        assertEquals(first.routine.variants, repository.occurrence(first.id)?.routine?.variants)
+        now += dayMillis
+        val next = repository.materializeToday(ExerciseSeed.morning.id, TimerReading(now, null)).snapshot!!
+        assertEquals("Edited", next.routine.variants.first().targets.first().name)
+        assertEquals(first.routine.variants, repository.occurrence(first.id)?.routine?.variants)
+    }
+
     @Test fun foreignKeysRejectCrossOccurrenceAttemptsBindingsAndCompletions() = runBlocking<Unit> {
         val binding = PrerequisiteBinding(BindingId("binding-a"), "scope-a", ExerciseSeed.morning.id)
         val morning = materialize(ExerciseSeed.morning.copy(binding = binding))
@@ -342,12 +354,12 @@ class RouteRepositoryTest {
         db.close()
         val path = context.getDatabasePath(file).absolutePath
         // Mark only the test file as belonging to a future version and force the missing-path check.
-        SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE).use { it.version = 3 }
+        SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE).use { it.version = 5 }
         openFile()
         rejects<IllegalStateException> { repository.occurrence(occurrence.id) }
         db.close()
         SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY).use { sqlite ->
-            assertEquals(3, sqlite.version)
+            assertEquals(5, sqlite.version)
             sqlite.rawQuery("SELECT templateId FROM occurrences", null).use {
                 assertTrue(it.moveToFirst())
                 assertEquals(occurrence.id.templateId.value, it.getString(0))
@@ -385,7 +397,7 @@ class RouteRepositoryTest {
             }
             schema.runMigrationsAndValidate(upgrade, 2, true, RouteDatabase.MIGRATION_1_2).close()
             db = Room.databaseBuilder(context, RouteDatabase::class.java, upgrade)
-                .addMigrations(RouteDatabase.MIGRATION_1_2).build()
+                .addMigrations(RouteDatabase.MIGRATION_1_2, RouteDatabase.MIGRATION_2_3, RouteDatabase.MIGRATION_3_4).build()
             repository = RouteRepository(db) { now }
             assertEquals(expectedMorning?.id, repository.occurrence(morning)?.id)
             assertEquals(expectedMorning?.routine?.variants, repository.occurrence(morning)?.routine?.variants)
@@ -437,7 +449,7 @@ class RouteRepositoryTest {
     private fun openFile() {
         db.close()
         db = Room.databaseBuilder(context, RouteDatabase::class.java, file)
-            .addMigrations(RouteDatabase.MIGRATION_1_2).build()
+            .addMigrations(RouteDatabase.MIGRATION_1_2, RouteDatabase.MIGRATION_2_3, RouteDatabase.MIGRATION_3_4).build()
         repository = RouteRepository(db) { now }
     }
 

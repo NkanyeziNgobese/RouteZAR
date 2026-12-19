@@ -233,7 +233,7 @@ class LegacyImporterTest {
     }
 
     private fun open() = Room.databaseBuilder(context, RouteDatabase::class.java, fixture)
-        .addMigrations(RouteDatabase.MIGRATION_1_2).build()
+        .addMigrations(RouteDatabase.MIGRATION_1_2, RouteDatabase.MIGRATION_2_3, RouteDatabase.MIGRATION_3_4).build()
 
     private suspend fun assertNoGuidedRows() {
         for (table in listOf("occurrences", "attempts", "checkpoints", "intervals", "completions",

@@ -2,8 +2,12 @@ package za.route.data
 
 import androidx.room.withTransaction
 import java.util.UUID
+import kotlinx.serialization.json.Json
 import za.route.Plan
+import za.route.data.migration.LegacyCompletion
+import za.route.data.migration.LegacyDefinition
 import za.route.data.migration.LegacyImporter
+import za.route.data.migration.LegacyInventory
 import za.route.data.migration.LegacyConfiguration
 import za.route.data.migration.LegacyKind
 import za.route.data.migration.LegacyRecoveryAction
@@ -26,6 +30,7 @@ import za.route.domain.VariantId
 import za.route.domain.timer.GuidedAction
 import za.route.domain.timer.GuidedCheckpoint
 import za.route.domain.timer.GuidedExerciseEngine
+import za.route.domain.timer.IntervalKind
 import za.route.domain.timer.SuspensionEnd
 import za.route.domain.timer.SuspensionResult
 import za.route.domain.timer.TimerReading
@@ -57,6 +62,98 @@ internal class RouteRepository(
     private val definitions = DefinitionStore(dao)
     private val checkpoints = CheckpointStore(dao)
     private val legacy = LegacyImporter(database)
+
+    private val settings = database.configuration()
+
+    /** The effective configuration for new occurrence snapshots. Room alone is consulted once it owns Route. */
+    private class Resolved(
+        val routine: RoutineDefinition,
+        val schedule: LegacySchedule,
+        val native: NativeConfiguration?,
+        val legacy: LegacyConfiguration,
+    )
+
+    private fun nativeConfiguration(): NativeConfiguration? = settings.latestRevision()?.let {
+        it.toNative(settings.exercises(it.revision))
+    }
+
+    private fun resolve(): Resolved {
+        val legacyConfiguration = legacy.configurationInTransaction()
+        val native = nativeConfiguration()
+        if (native != null) return Resolved(native.routineDefinition(), native.schedule, native, legacyConfiguration)
+        // The unowned staged path only exists for isolated repository use. Production owns Room first.
+        if (settings.ownership() != null) throw InvalidRouteEvidence("Room owns Route but its configuration is missing")
+        return Resolved(currentRoutine(legacyConfiguration), legacyConfiguration.schedule ?: defaultSchedule,
+            null, legacyConfiguration)
+    }
+
+    private fun insertRevision(config: NativeConfiguration, at: Long) {
+        config.exercises.forEach { settings.ensureExercise(ExerciseRow(it.id)) }
+        settings.insert(ConfigurationRevisionRow(
+            config.revision, config.routineRevision, config.restSeconds, config.afternoonEnabled,
+            config.afternoonMinute, config.preparationMinutes, at, config.origin,
+        ))
+        settings.insertExercises(config.exercises.mapIndexed { position, e ->
+            ConfigurationExerciseRow(config.revision, position, e.id, e.name, e.seconds, e.priority)
+        })
+    }
+
+    /** Assign identities once from the verified legacy evidence or the seed. Later saves only preserve them. */
+    private fun initializeConfiguration(origin: String): NativeConfiguration {
+        val initial = NativeConfiguration.initial(legacy.configurationInTransaction(), nowMillis(), origin)
+        insertRevision(initial, nowMillis())
+        return initial
+    }
+
+    suspend fun configuration(): NativeConfiguration? = database.withTransaction { nativeConfiguration() }
+
+    /**
+     * Persist an editor draft as the next immutable configuration revision. Existing exercise identities
+     * survive edits and reordering, new exercises receive a new identity, and no dated snapshot changes.
+     */
+    suspend fun saveConfiguration(
+        draft: ConfigurationDraft, newId: () -> String = ::newExerciseId,
+    ): NativeConfiguration = database.withTransaction {
+        draft.validate()
+        val current = nativeConfiguration() ?: initializeConfiguration("SEEDED_ON_FIRST_SAVE")
+        val known = current.exercises.map { it.id }.toSet()
+        require(draft.exercises.all { it.id == null || it.id in known }) { "Unknown exercise identity" }
+        val routineChanged = !current.sameRoutineAs(draft)
+        val scheduleChanged = current.schedule != LegacySchedule(
+            draft.afternoonEnabled, draft.afternoonMinute, draft.preparationMinutes,
+        )
+        if (!routineChanged && !scheduleChanged) return@withTransaction current
+        val exercises = draft.exercises.map {
+            val id = it.id ?: newId().also { fresh ->
+                require(fresh.isNotBlank() && dao.exercise(fresh) == null) { "Exercise identity already exists" }
+            }
+            NativeExercise(id, it.name.trim(), it.seconds, it.priority)
+        }
+        val saved = NativeConfiguration(
+            current.revision + 1, if (routineChanged) current.routineRevision + 1 else current.routineRevision,
+            exercises, draft.restSeconds, draft.afternoonEnabled, draft.afternoonMinute, draft.preparationMinutes,
+            "EDITOR",
+        )
+        insertRevision(saved, nowMillis())
+        saved
+    }
+
+    suspend fun ownership(): OwnershipRow? = database.withTransaction { settings.ownership() }
+
+    /**
+     * Commit ownership against evidence that is read back inside this transaction. The marker, the native
+     * configuration seeded from that evidence and the verified import sequence become durable together.
+     */
+    suspend fun commitOwnership(inventory: LegacyInventory): OwnershipRow = database.withTransaction {
+        settings.ownership()?.let { return@withTransaction it }
+        val verified = legacy.verifyLatest(inventory)
+            ?: throw OwnershipRejected("The imported evidence does not match the captured source")
+        val config = nativeConfiguration() ?: initializeConfiguration("LEGACY_EVIDENCE")
+        OwnershipRow(
+            state = OWNED_BY_ROOM, sourceFingerprint = inventory.fingerprint, importSequence = verified.run.sequence,
+            configurationRevision = config.revision, ownedAtWallMillis = nowMillis(),
+        ).also(settings::insert)
+    }
 
     suspend fun registerDefinitions(habit: Habit, routine: RoutineDefinition) = database.withTransaction {
         definitions.register(habit, routine)
@@ -273,10 +370,11 @@ internal class RouteRepository(
     override suspend fun overview(): SessionOverview = database.withTransaction {
         val at = nowMillis()
         val day = JohannesburgDay.at(at)
-        val configuration = legacy.configurationInTransaction()
+        val resolved = resolve()
         val ids = (seedTemplates.map { OccurrenceId(it.id, day) } + dao.occurrences(day).map { it.occurrenceId }).distinct()
-        SessionOverview(day, currentRoutine(configuration), configuration.schedule ?: defaultSchedule,
-            configuration, ids.map(::occurrenceView), legacy.recoveryInTransaction(at), activeAttempt()?.let(::readAttempt))
+        SessionOverview(day, resolved.routine, resolved.schedule, resolved.legacy, ids.map(::occurrenceView),
+            legacy.recoveryInTransaction(at), activeAttempt()?.let(::readAttempt), resolved.native,
+            settings.ownership())
     }
 
     override suspend fun materializeToday(template: TemplateId, reading: TimerReading): OccurrenceView =
@@ -294,11 +392,9 @@ internal class RouteRepository(
             if (listOfNotNull(dao.latestMaterializedDay(), latestClosureDay).any { it > day }) {
                 reject(SessionRejection.EXPIRED_OCCURRENCE, "Correct the service date before creating an obligation")
             }
-            val configuration = legacy.configurationInTransaction()
-            val scheduled = if (seed == ExerciseSeed.afternoon && configuration.schedule != null) {
-                seed.copy(minuteOfDay = configuration.schedule.afternoonMinute)
-            } else seed
-            definitions.materialize(ExerciseSeed.habit, scheduled, currentRoutine(configuration), reading.wallMillis)
+            val resolved = resolve()
+            val scheduled = if (seed == ExerciseSeed.afternoon) seed.copy(minuteOfDay = resolved.schedule.afternoonMinute) else seed
+            definitions.materialize(ExerciseSeed.habit, scheduled, resolved.routine, reading.wallMillis)
             occurrenceView(id)
         }
 
@@ -323,6 +419,62 @@ internal class RouteRepository(
 
     suspend fun reminders(id: OccurrenceId): List<ReminderEvidence> = database.withTransaction {
         dao.reminders(id.templateId.value, id.serviceDate).map { it.toDomain() }
+    }
+
+    /** Newest first. Native evidence and imported outcomes share one list and keep distinguishable provenance. */
+    suspend fun history(limit: Int = 60): List<HistoryEntry> = database.withTransaction {
+        val keys = (dao.newestOccurrences(limit).map { it.occurrenceId } +
+            database.legacy().outcomeKeys(limit).map { OccurrenceId(TemplateId(it.templateId), it.serviceDate) })
+            .distinct().sortedWith(compareByDescending<OccurrenceId> { it.serviceDate }.thenBy { it.templateId.value })
+            .take(limit)
+        keys.mapNotNull(::historyEntry)
+    }
+
+    private fun historyEntry(id: OccurrenceId): HistoryEntry? {
+        val view = occurrenceView(id)
+        val native = view.snapshot
+        val imported = view.history
+        val attempts = dao.attempts(id.templateId.value, id.serviceDate)
+        val abandoned = attempts.count { it.state == AttemptState.ABANDONED }
+        val expired = attempts.count { it.state == AttemptState.EXPIRED }
+        val outcome = imported.outcome?.takeUnless { it == OccurrenceOutcome.OPEN }
+        if (outcome == null && imported.conflict == null && abandoned + expired == 0 &&
+            (native == null || native.outcome == OccurrenceOutcome.OPEN)) return null
+        val label = if (id.templateId == ExerciseSeed.morning.id) "Morning" else "Afternoon"
+        val nativeSettled = native != null && native.outcome != OccurrenceOutcome.OPEN
+        val provenance = when {
+            outcome == null -> null
+            nativeSettled -> Provenance.NATIVE
+            else -> Provenance.IMPORTED
+        }
+        var variant: String? = null
+        var planned: Int? = null
+        var measured: Long? = null
+        var effort: Int? = null
+        var settledAt: Long? = null
+        val completion = imported.guidedCompletion
+        if (completion != null) {
+            val saved = readAttempt(requireAttempt(AttemptId(completion.attemptId)))
+            val definition = saved.checkpoint.attempt.definition
+            variant = definition.name
+            planned = definition.targets.sumOf { it.seconds }
+            measured = saved.checkpoint.results.filter { it.interval.kind == IntervalKind.EXERCISE }
+                .sumOf { it.interval.accountedMillis }
+            effort = completion.effort
+            settledAt = completion.confirmedAtWallMillis
+        } else if (imported.legacyCompletion != null) {
+            val claim = Json.decodeFromString<LegacyCompletion>(imported.legacyCompletion.payload)
+            val selected = imported.legacyCompletion.definitionId?.let(database.legacy()::fact)
+                ?.let { Json.decodeFromString<LegacyDefinition>(it.payload) }
+            variant = selected?.variant?.name
+            planned = selected?.selectedMoves?.sumOf { it.seconds }
+            effort = claim.effort
+            settledAt = claim.submittedAt
+        } else if (native != null && nativeSettled) {
+            settledAt = dao.occurrence(id.templateId.value, id.serviceDate)?.closedAtWallMillis
+        }
+        return HistoryEntry(id, label, outcome, provenance, variant, planned, measured, effort, settledAt,
+            abandoned, expired, imported.conflict)
     }
 
     private fun occurrenceView(id: OccurrenceId) = OccurrenceView(
@@ -460,6 +612,8 @@ internal class RouteRepository(
             configuration.routine?.editableDefinition(checkNotNull(configuration.routineId)) ?: ExerciseSeed.routine
     }
 }
+
+internal class OwnershipRejected(message: String) : IllegalStateException(message)
 
 private fun reject(reason: SessionRejection, message: String): Nothing = throw SessionRejected(reason, message)
 

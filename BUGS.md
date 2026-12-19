@@ -106,3 +106,9 @@ A concurrent confirmation could return `STALE_COMMAND` when a second coordinator
 
 - When changing fare JSON, test blank, malformed, partial, empty-list, zero-fare, disabled-leg, and negative-fare cases.
 - Do not use default fare legs as a fallback for missing arrays inside already-present JSON.
+
+## Route native configuration identity (RZ-ROUTE-014)
+
+**Symptom.** Any routine edit replaced the identity of every exercise, so progression and history could not follow an exercise across edits. **Root cause.** The staged configuration derived the routine identity from a hash of its serialized content and derived each exercise ID from that hash and its position. **Fix.** Native configuration assigns an opaque identity once and preserves it. Names, durations, position and rest never feed an identity. Tests cover edits, reordering, insertion, removal, reopen and occurrence materialization. **Preserve.** Do not derive an identity from content or position, and keep `routineRevision` separate from the configuration revision so schedule edits do not mint definitions.
+
+**Ownership retry race.** A retry pressed immediately after a failure was ignored because the failed transition job had not finished. The transition now releases itself before it publishes `Failed`. **Stale service day.** A start taken from a stale overview used the previous service day after midnight and was rejected. The controller now takes the day from the same clock the coordinator samples.

@@ -40,6 +40,9 @@ internal data class SessionOverview(
     val occurrences: List<OccurrenceView>,
     val importedSessions: List<LegacyRecovery>,
     val active: StoredCheckpoint?,
+    /** Present once configuration is native. Null only for isolated repository use before ownership. */
+    val native: NativeConfiguration? = null,
+    val ownership: OwnershipRow? = null,
 )
 
 internal data class ConfirmationResult(val saved: ConfirmedCompletion, val alreadyCommitted: Boolean)

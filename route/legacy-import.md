@@ -47,3 +47,7 @@ Imported observations indicate a parseable fact. Duplicate observations identify
 Room v2 adds the three import tables and their indexes and foreign keys through an explicit `1 → 2` migration. The exported v1 schema supplies the populated upgrade fixture. The migration leaves the accepted v1 tables and constraints in place.
 
 A same-day unsubmitted imported review remains inspection-only evidence. When `canRestart` is true, a separate explicit restart creates a fresh native guided attempt; it does not convert or confirm the imported review. Eligibility is revalidated in the start transaction.
+
+## Cutover as implemented (RZ-ROUTE-014)
+
+`RouteProcessOwner` runs the fence and transition in order: retire the prototype alarm entry and notification, wait for earlier `apply()` writes with an empty synchronous commit that rewrites nothing, capture one inventory, replay it, read it back, capture again and require an identical fingerprint, then commit ownership with the seeded native configuration in one transaction that re-verifies the evidence. A source that changes is recaptured up to three times and then fails visibly without a marker. `route_v1` is never written, so its bytes stay available as recovery evidence. The importer remains the only reader. After the marker commits, the source is not read again and a changed source cannot change ownership. There is no destructive cleanup of the legacy file.

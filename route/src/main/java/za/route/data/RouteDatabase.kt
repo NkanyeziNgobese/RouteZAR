@@ -10,10 +10,15 @@ import androidx.room.RoomDatabase
 import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import za.route.Plan
 import za.route.data.migration.LegacyFactRow
 import za.route.data.migration.LegacyImportDao
 import za.route.data.migration.LegacyImportRow
 import za.route.data.migration.LegacyObservationRow
+import za.route.data.migration.LegacyRoutine
+import za.route.data.migration.digest
 import za.route.domain.AttemptState
 import za.route.domain.OccurrenceOutcome
 
@@ -24,18 +29,80 @@ import za.route.domain.OccurrenceOutcome
         OccurrenceRow::class, OccurrenceVersionRow::class, AttemptRow::class, CheckpointRow::class,
         IntervalRow::class, ExtensionRow::class, SuspensionRow::class, CompletionRow::class,
         ReminderRow::class, LegacyImportRow::class, LegacyFactRow::class, LegacyObservationRow::class,
+        ConfigurationRevisionRow::class, ConfigurationExerciseRow::class, OwnershipRow::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = true,
 )
 internal abstract class RouteDatabase : RoomDatabase() {
     abstract fun ledger(): RouteDao
     abstract fun legacy(): LegacyImportDao
+    abstract fun configuration(): RouteConfigurationDao
 
     companion object {
         fun open(context: Context): RouteDatabase =
             Room.databaseBuilder(context.applicationContext, RouteDatabase::class.java, "route.db")
-                .addMigrations(MIGRATION_1_2).build()
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+
+        /** Staged configuration table. Version 4 replaces it with identified, revisioned configuration. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS route_configuration (id INTEGER NOT NULL PRIMARY KEY, plan TEXT NOT NULL)")
+            }
+        }
+
+        /**
+         * Adds stable-identity configuration revisions and the durable ownership marker. A staged v3 plan is
+         * copied into revision 1 before its table is dropped. Its exercises keep the identifiers that its
+         * materialized occurrences already reference, so no recorded progression is split.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE configuration_revisions (
+                        revision INTEGER NOT NULL PRIMARY KEY, routineRevision INTEGER NOT NULL,
+                        restSeconds INTEGER NOT NULL, afternoonEnabled INTEGER NOT NULL,
+                        afternoonMinute INTEGER NOT NULL, preparationMinutes INTEGER NOT NULL,
+                        createdAtWallMillis INTEGER NOT NULL, origin TEXT NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE configuration_exercises (
+                        revision INTEGER NOT NULL, position INTEGER NOT NULL, exerciseId TEXT NOT NULL,
+                        name TEXT NOT NULL, seconds INTEGER NOT NULL, priority INTEGER NOT NULL,
+                        PRIMARY KEY(revision, position),
+                        FOREIGN KEY(revision) REFERENCES configuration_revisions(revision) ON UPDATE NO ACTION ON DELETE NO ACTION,
+                        FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON UPDATE NO ACTION ON DELETE NO ACTION
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX index_configuration_exercises_exerciseId ON configuration_exercises(exerciseId)")
+                db.execSQL("""
+                    CREATE TABLE ownership (
+                        id INTEGER NOT NULL PRIMARY KEY, state TEXT NOT NULL, sourceFingerprint TEXT NOT NULL,
+                        importSequence INTEGER NOT NULL, configurationRevision INTEGER NOT NULL,
+                        ownedAtWallMillis INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                val staged = db.query("SELECT plan FROM route_configuration WHERE id = 1").use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+                if (staged != null) copyStagedPlan(db, staged)
+                db.execSQL("DROP TABLE route_configuration")
+            }
+
+            private fun copyStagedPlan(db: SupportSQLiteDatabase, serialized: String) {
+                val plan = Json.decodeFromString<Plan>(serialized)
+                val identity = "editable:" + digest(Json.encodeToString(LegacyRoutine(plan.moves, plan.rest)))
+                db.execSQL("INSERT INTO configuration_revisions VALUES (1, 1, ?, ?, ?, ?, ?, 'STAGED_V3')",
+                    arrayOf<Any>(plan.rest, if (plan.alarm) 1 else 0, plan.minute, plan.buffer, 0L))
+                plan.moves.forEachIndexed { index, move ->
+                    val id = "$identity:exercise:$index"
+                    db.execSQL("INSERT OR IGNORE INTO exercises(id) VALUES (?)", arrayOf<Any>(id))
+                    db.execSQL("INSERT INTO configuration_exercises VALUES (1, ?, ?, ?, ?, ?)",
+                        arrayOf<Any>(index, id, move.name, move.seconds, if (move.priority) 1 else 0))
+                }
+            }
+        }
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -118,6 +185,9 @@ internal interface RouteDao {
 
     @Query("SELECT * FROM occurrences WHERE serviceDate = :day ORDER BY templateId")
     fun occurrences(day: String): List<OccurrenceRow>
+
+    @Query("SELECT * FROM occurrences ORDER BY serviceDate DESC, templateId LIMIT :limit")
+    fun newestOccurrences(limit: Int): List<OccurrenceRow>
 
     @Query("SELECT * FROM occurrences WHERE outcome = 'OPEN' AND serviceDate < :day ORDER BY serviceDate, templateId")
     fun openOccurrencesBefore(day: String): List<OccurrenceRow>

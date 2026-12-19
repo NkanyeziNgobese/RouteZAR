@@ -74,3 +74,15 @@ Reading a checkpoint uses only durable evidence. RZ-ROUTE-013 must dispatch Reco
 - Version 1 is the first Room store. Future schema changes require a version increment, a new exported schema and upgrade tests starting from each supported prior version. The database builder has no destructive fallback. The baseline test opens a database created from the export and checks that an unsupported downgrade preserves its rows.
 - Version 2 adds `legacy_imports`, `legacy_facts` and `legacy_observations` with an explicit additive migration. Import runs retain typed preference inventories. Source observations link record locators and dispositions to facts. A self-reference protects selected definitions used by legacy facts. The v1 tables and guided checkpoint validator retain their existing schema and semantics. [Legacy field mapping, reconciliation, and cutover](legacy-import.md)
 - RZ-ROUTE-013 adds serialized dispatch, recovery, day reconciliation and confirmation retry without changing either schema export. The transaction checks the effective imported outcome before starting, submitting or closing an occurrence. Expiry scans older open rows and preserves terminal native or imported outcomes, as well as unresolved evidence. [Session coordinator and adapter contract](session-coordinator.md)
+
+## Version 4: native configuration and ownership (RZ-ROUTE-014)
+
+`MIGRATION_3_4` adds three tables and drops the staged `route_configuration` table after copying any staged plan. Nothing else changes.
+
+| Table | Purpose |
+| --- | --- |
+| `configuration_revisions` | One immutable row per save: revision, `routineRevision`, rest, afternoon opt-in, minute, preparation buffer, creation time, origin (`SEED`, `LEGACY_EVIDENCE`, `STAGED_V3`, `EDITOR`, `SEEDED_ON_FIRST_SAVE`). |
+| `configuration_exercises` | Ordered exercises of a revision, keyed `(revision, position)`, with the permanent `exerciseId` (a foreign key to `exercises`), name, seconds and priority. |
+| `ownership` | A single insert-only row `ROOM_OWNED` with the verified source fingerprint, import sequence and configuration revision. Its existence ends any fallback to the legacy source. |
+
+A staged v3 database with a saved plan keeps its identities: its exercises become revision 1 using the `editable:<digest>:exercise:<n>` identifiers already referenced by its snapshots. Exports `1.json`, `2.json`, `3.json` (staged evidence) and `4.json` are retained. Upgrade tests run v1 to v4, v2 to v4 and v3 to v4 and validate the result against the export.

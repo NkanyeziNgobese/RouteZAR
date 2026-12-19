@@ -77,4 +77,13 @@ internal interface LegacyImportDao {
         AND kind IN ('COMPLETION', 'OVERRIDE') ORDER BY id
     """)
     fun outcomes(day: String, template: String): List<LegacyFactRow>
+
+    @Query("""
+        SELECT DISTINCT serviceDate, templateId FROM legacy_facts
+        WHERE kind IN ('COMPLETION', 'OVERRIDE') AND serviceDate IS NOT NULL AND templateId IS NOT NULL
+        ORDER BY serviceDate DESC, templateId LIMIT :limit
+    """)
+    fun outcomeKeys(limit: Int): List<OutcomeKey>
 }
+
+internal data class OutcomeKey(val serviceDate: String, val templateId: String)

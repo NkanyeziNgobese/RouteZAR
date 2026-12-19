@@ -9,6 +9,9 @@ When a task is completed, remove it from Pending in `PLAN.md` and add a compress
 
 ## Done Tasks
 
+- RZ-ROUTE-014 - Cut Route over to Room: one process owner with a durable ownership marker, stable-identity native configuration, a Compose interface wired to the coordinator, retired prototype writers and Firebase publisher, and an explicit paused-alarm status.
+  Verified 57 Route JVM tests, 65 connected tests (one process-stop test skipped by design) and both separately driven process-stop probes on an API 37 emulator, 82 transport JVM tests, five bridge tests, lint (0 errors) and debug assembly. Emulator evidence only; no physical-device run and independent review pending. Evidence is in `captures/RZ-ROUTE-014_review.zip`.
+
 - RZ-ROUTE-013-CORRECTION - Verified imported review restart through durable fresh evidence and fixed overlapping confirmations to return the original committed result.
   Verified 46 Route JVM tests, 36 connected tests and both separately driven process-stop cases on API 37, 82 transport JVM tests, five bridge tests, lint and debug assembly. Evidence is in `captures/RZ-ROUTE-013_correction_closure.zip`.
 

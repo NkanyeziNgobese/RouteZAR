@@ -24,28 +24,12 @@ After the local milestone, build the alarm track and the bridge in parallel wher
 
 ### M1 — Durable habit and exercise engine
 
-  #### RZ-ROUTE-014 - M1.6 · Wire Compose and cut over all production Route state paths
-  - **Recommended Agent** — Codex
-  - **Recommended Model** — GPT-6.1 Terra
-  - **Objective** — Run the existing local exercise journey on Room and the coordinator.
-  - **Audit findings** — F04, F06, F13, F14
-  - **Dependencies** — `RZ-ROUTE-013`
-  - **Scope**
-    - Use a small controller or ViewModel and a manual composition root. Wire Today, independent morning/afternoon, Standard/Short/Priority, editor, exercise/rest countdowns, pending Review, committed Saved and History to read models and typed intents. Preserve editor drafts through recreation and a permission settings round trip. Keep the UI hierarchy.
-    - Finish import and read-back before enabling mutations. Remove Activity, screens and callbacks as authoritative writers to the prototype journal. Disable the legacy Firebase publisher path at cutover so slot-based gating cannot bypass the future opt-in. Preserve its prototype evidence/fixtures.
-    - Bridge the opt-in afternoon alarm to repository-backed state and typed commands where safely possible. Keep AlarmManager delivery separate from workout state. Prove basic delivery/quieting through the bridge or show the exact temporary limitation in-app and in the README until M2. Prevent the legacy receiver or playback service from mutating a competing journal or ringing for a terminal occurrence.
-  - **Likely files or packages** — `MainActivity.kt`, `Screens.kt`, `Routine.kt`, `Reminders.kt`, `MorningSync.kt`, proposed `za.route.ui`, `route/README.md` (Kotlin paths in `za/route/`).
-  - **Out of scope** — Visual redesign, robust alarm redesign, live receipt delivery and new habit-management controls.
-  - **Acceptance criteria** — All supported local entry points use one repository. The editor and variants work, and History displays imported records and committed outcomes. Notification/lifecycle callbacks cannot grant completion. Alarm status reflects any verified interim limitation.
-  - **Automated verification** — `:route:testDebugUnitTest :route:lintDebug :route:assembleDebug` and `:route:connectedDebugAndroidTest` for controller/Compose journeys, editor restoration, failed confirmation and competing legacy write paths.
-  - **Manual verification** — Smoke Today → editor → each variant → countdown/rest → review → confirm → History. Exercise app Settings/recreation and a basic afternoon alarm workflow or verify its explicit degraded status.
-
   #### RZ-ROUTE-015 - M1.7 · Independently verify the durable local milestone
   - **Recommended Agent** — Claude Code
   - **Recommended Model** — Claude Sonnet 5.5
   - **Objective** — Collect evidence for the integrated local workflow and transport isolation.
   - **Audit findings** — F04, F05, F06, F10, F11, F13, F14, F16
-  - **Dependencies** — `RZ-ROUTE-014`
+  - **Dependencies** — `RZ-ROUTE-014` (complete)
   - **Scope**
     - Run boundary cases through public entry points: SAST midnight with partial/never-started/review states, invalid commands, delay accounting, same-day retry, draft/review recovery, process death, idempotent confirmation, legacy import and definition edits. Confirm afternoon cannot credit morning.
     - Compare `app/` to the audited branch and inspect module/application IDs and storage ownership. Run the transport regression suite and record any connected tests that were unavailable. Use the timer, local recovery and module coexistence rows of audit §22.

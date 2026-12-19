@@ -15,6 +15,8 @@ This file is the live architecture map for RouteZAR internals.
 
 ## Route prototype on the feature branch
 
+> **Superseded at cutover (RZ-ROUTE-014).** The bullets below describe the prototype that existed before the cutover and remain here as the description of the legacy `route_v1` evidence. Production now runs on the Room-backed owner described in [Route production cutover](#route-production-cutover-rz-route-014). `Reminders.kt` is an inert receiver, `MorningSync.kt` is a status constant, `Store`, the playback service and the Firebase publisher no longer exist.
+
 - `Routine.kt` defines one editable exercise plan with Standard, Short and Priority and two daily Johannesburg slots. Morning has no alarm. `MainActivity.kt` owns the foreground timer and lifecycle pause, and `Screens.kt` renders Today, Editor, Timer, Review and History. Explicit submission writes a prototype history entry.
 - `Reminders.kt` owns the process singleton, `route_v1` journal and checkpoint, and the opt-in afternoon alarm. It uses one exact alarm token and a foreground playback service. The prototype can discard unfinished attempts on rollover and can render Saved before its asynchronous write is durable.
 - With private Firebase configuration, `MorningSync.kt` can publish a prototype receipt at `route_v1/morning/YYYY-MM-DD` based on the fixed Morning slot. The bridge contains sample rules and a read-only JavaScript observer. Private deployment and an AlgoRecall consumer are unverified. See [Route setup and prototype limitations](route/README.md).
@@ -374,3 +376,42 @@ Review follows a full set of elapsed exercise results. Each result keeps origina
 ## Route legacy import (RZ-ROUTE-012)
 
 Room v2 adds a source inventory, structured legacy facts and per-record diagnostics through a non-destructive migration. The import and its read-back reconciliation share one transaction. Source changes leave earlier facts and raw inventories available, and the latest valid routine and schedule stay independent of historical snapshots. Effective history resolves each template and Johannesburg service date once, giving terminal Room evidence precedence. Legacy completion claims have explicit provenance and lack guided timer evidence and receipt eligibility. Partial checkpoints and unsubmitted reviews remain recoverable for inspection or a deliberate new start. [Source mapping, replay and cutover](route/legacy-import.md)
+
+## Route production cutover (RZ-ROUTE-014)
+
+Room is the only production authority for Route state. One `RouteProcessOwner` per process owns the database, repository, coordinator, clock and scope. The Activity is a lifecycle and Compose host. It never holds a repository or a writer.
+
+```mermaid
+flowchart TD
+    Activity["MainActivity (host only)"] -->|"start(), setForeground()"| Owner["RouteProcessOwner (one per process)"]
+    Owner --> Fence["1 Fence: retire prototype alarm entry and notification"]
+    Fence --> Capture["2-3 Barrier and capture route_v1 inventory (read only)"]
+    Capture --> Import["4 Replay into Room (one transaction)"]
+    Import --> ReadBack["5 Read back and reconcile"]
+    ReadBack --> Recheck["6 Capture again: fingerprint must match, else retry"]
+    Recheck --> Commit["7-8 One transaction: verify, seed native configuration, insert ownership marker"]
+    Commit --> Ready["9 OwnershipState.Ready exposes session"]
+    Ready --> Coordinator["RouteSessionCoordinator (FIFO)"]
+    Ready --> Controller["RouteController (UI state, typed intents)"]
+    Controller -->|"dispatch() synchronously at the event"| Coordinator
+    Coordinator --> Repo["RouteRepository (Room)"]
+    Receiver["AlarmReceiver (inert)"] -.->|"cancels legacy alarm and notification only"| Platform["AlarmManager and NotificationManager"]
+    Source[("route_v1 preferences: recovery evidence, never written")] -.->|"read only"| Capture
+```
+
+- **Ownership marker.** The `ownership` table has one insert-only row (`ROOM_OWNED`, source fingerprint, import sequence, configuration revision). It commits in the same transaction as the verified import re-check and the seeded native configuration. A launch with a marker never consults `route_v1` again. Without one, the transition restarts from step 1 and is idempotent because import replay is keyed by fingerprint. A failure or process death at any step leaves no marker and no exposed session. `Failed` shows a retry surface and changes nothing.
+- **No fallback.** Once the marker exists, the repository reads configuration only from native tables. A missing native configuration is invalid evidence for inspection, never a reason to read the legacy source.
+- **Entry points.** Activity: `onCreate` starts the owner, `onStart`/`onStop` forward foreground changes synchronously. Alarm receiver: inert. Playback service, timer callbacks and Firebase callbacks: removed. A cutover test asserts every legacy action leaves the source bytes and Room unchanged and posts nothing.
+- **Writer audit.** `ProductionWriterAuditTest` fails the build if production code adds an editor on the legacy preferences, a prototype store, a playback or alarm scheduler, a Firebase publisher, or any construction of the database, repository or coordinator outside the owner.
+
+### Native configuration identity
+
+`configuration_revisions` and `configuration_exercises` store each save as an immutable revision. Exercise identities are opaque (`ex-<uuid>`) and assigned exactly twice: when native configuration is initialized from the verified legacy evidence (or the seed's literal IDs on a fresh install or an unchanged prototype routine), and when the user adds an exercise. Names, durations, priority, position and rest are never identity inputs. Edits, reordering, rename and shared rest changes keep every identity. A removed exercise keeps its permanent `exercises` row and stays in the immutable definition versions that used it. Standard, Short and Priority keep their literal variant IDs. Definition version IDs are `native-r<routineRevision>:<variant>`. `routineRevision` advances only when exercises or shared rest change, so schedule-only edits create a configuration revision without a new definition. A saved revision affects only occurrences materialized afterwards. Imported configurations are preserved as stored, including more than 12 exercises and no priority exercise (Priority is then not offered). The editor still requires a priority exercise before it writes a new revision. The staged v3 plan, if present, is copied into revision 1 by `MIGRATION_3_4` and keeps the identifiers its materialized snapshots already use.
+
+### Interface wiring and lifecycle
+
+`RouteController` is the only adapter between Compose and the coordinator. State comes from durable results only. A pause, resume or skip never renders as applied until the returned checkpoint says so. A rejected command shows a visible explanation, takes the latest checkpoint and refreshes. A timer callback is scheduled once per checkpoint and carries a generation, so an old callback cannot fire after a newer checkpoint or a departure. The interval is presented only after the guided surface has composed a frame while the Activity is visible. Departure dispatches `Interrupt` for the attempt the surface hosted. Return shows Resume. Resume starts no credit, a visible Present does. Review and confirmation use the coordinator's confirmation status: Requested, Saving, Failed (retry), Rejected, Saved. Saved renders only from a committed result.
+
+### Interim afternoon alarm
+
+Alarm delivery is paused until RZ-ROUTE-016 to 019. The reminder opt-in, time and preparation buffer persist in Room and Today says delivery is paused. Nothing in the module schedules an alarm, plays audio or posts a reminder. Acknowledgement and exercise completion remain separate by design in the M2 model.

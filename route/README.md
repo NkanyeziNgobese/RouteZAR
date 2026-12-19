@@ -1,6 +1,6 @@
 # Route for Android
 
-This branch’s prototype times one configurable routine in two daily slots. The morning has no alarm. The afternoon has its own optional alarm. Route (`za.route.routines`) and RouteZAR transport (`com.example.routezar`) install separately and keep separate app data. See [planned Route architecture](../ARCHITECTURE.md#route-proposed-architecture) for Room, alarm recovery and selective prerequisite work.
+Route times one configurable routine in two daily slots, each its own obligation. Its records live in a Room database and the earlier prototype's `route_v1` preferences are kept untouched as recovery evidence. The morning has no alarm. The afternoon alarm setting is saved but delivery is paused (see the limitation below). Route (`za.route.routines`) and RouteZAR transport (`com.example.routezar`) install separately and keep separate app data. See [planned Route architecture](../ARCHITECTURE.md#route-proposed-architecture) for Room, alarm recovery and selective prerequisite work.
 
 ## Run
 
@@ -18,31 +18,26 @@ node --test route/bridge/*.test.mjs
 
 The debug APK is at `route/build/outputs/apk/debug/route-debug.apk`. Keep the same signing key when updating if you want existing history to survive. A fresh CI runner may use a different debug signing key. For everyday use, build on your own computer. This version has no history export.
 
+Connected tests run only on an isolated emulator or test install. They create Route's own databases and clear the `route_v1` preferences they seed.
+
 ## Try the first session
 
-1. Open **Edit routine & alarm**. Replace the example names and durations. For a quick check, use two five-second exercises with a ten-second rest. Keep at least one priority exercise.
+1. Open **Edit routine & alarm**. Replace the example names and durations. For a quick check, use two five-second exercises with a ten-second rest. Keep at least one priority exercise. Saved changes apply to sessions you start from now. A session that is already prepared or saved keeps the plan it used, and exercise identities survive edits.
 2. Open **Morning routine**. Standard uses all exercises, Short halves durations rounded up to whole seconds and Priority uses selected exercises at full length. All three count.
-3. Start, pause and resume. Skip a rest. Leave the app and come back. Leaving the foreground pauses the timer, and a process restart resumes paused from the last checkpoint. Background time earns no credit.
+3. Start, pause and resume. Skip a rest. Leave the app and come back. Leaving the foreground stops the timer, and a process restart returns to a stopped session that needs an explicit Resume. Time away earns no credit.
 4. Review the measured times. Choose an optional effort score and confirm. A completed timer by itself cannot save a session. The timer measures time, not physical movement.
 5. Check History and reopen the app. One entry should remain. A day ends at midnight South African time, when an unfinished session expires. Completed sessions stay local for up to 730 entries.
 
-## Afternoon alarm check on a real phone
+## Afternoon alarm: temporary limitation until the M2 alarm update
 
-These are prototype smoke steps. Physical alarm reliability remains unverified. RZ-ROUTE-007 owns the intended-phone verification matrix after the scheduling and playback changes.
+**Route does not currently ring, notify or schedule anything.** The prototype's exact alarm, playback service and notification are retired at the Room cutover (RZ-ROUTE-014) because they wrote to a separate prototype journal and could not be made safe against the new occurrence model without the persistent alarm design in RZ-ROUTE-016 to 019. Delivery was not verified on a physical phone either, so it is not claimed to work.
 
-- Enable the alarm in Edit. Allow notifications and exact alarm access when requested, returning to the editor after each permission. Save a time a few minutes ahead and set preparation to one minute. Keep alarm volume audible.
-- Lock the phone. Open the alarm notification, acknowledge it, then let the preparation window expire. The next alarm calls for a start. Start and check that playback stops. No forced full-screen takeover is used.
-- Leave the finished session unconfirmed for one minute. The alarm should return. Submit and confirm that no more prompts arrive. The next alarm is for tomorrow. A skip records an override and does not count as completion.
-- Also check reboot, disabled permissions, and alarm delivery while the phone is idle. Playback and lock screen presentation need validation on the intended device. A force stop, muted alarms or OS restrictions can prevent delivery. A stopped or interrupted session is never an automatic success.
+- The afternoon reminder switch, time and preparation buffer still save in Room and carry over from an earlier version. Today shows "Alarm paused" and an in-app status explains that delivery is paused.
+- Open Route and start the afternoon routine yourself. The afternoon is its own obligation. Completing the morning never credits it, and skipping it records an override that is not exercise.
+- A stale alarm left by an earlier install is cancelled when Route starts. The retained alarm receiver only cancels that entry. It cannot acknowledge, complete, ring or touch stored data.
+- Acknowledging a reminder and completing exercise will stay separate when delivery returns. Physical-phone verification stays under RZ-ROUTE-007.
 
-## Optional morning receipt
+## Morning receipt (prototype publisher retired)
 
-The debug build runs locally by default. This branch contains a prototype Android writer and JavaScript observer. The writer uses the fixed Morning slot and the observer keeps access locked offline. The proposed integration requires an explicitly bound morning occurrence and a verified AlgoRecall consumer. Keep enforcement disabled until RZ-ROUTE-025 through RZ-ROUTE-028 are complete. The following setup describes the prototype test contract.
+The prototype Firebase writer is disabled at the cutover. Route signs in to nothing and publishes nothing, so the slot-based receipt can no longer bypass the future selective contract. The bridge rules, observer and fixtures under `bridge/` are kept unchanged as prototype evidence. A receipt will return only through the versioned, explicitly bound contract (RZ-ROUTE-020 to 028), after the AlgoRecall audit and emulator verification.
 
-1. Use a dedicated Firebase project and Realtime Database. Register Android package `za.route.routines` and enable anonymous Authentication. Copy `bridge/firebase_local.example.xml` to `route/src/main/res/values/firebase_local.xml` and set the four client configuration values. Rebuild privately. Never commit local configuration or a service account key.
-2. Open Route and note the anonymous phone UID on Today. Prepare a different authenticated reader UID for the laptop. Reinstallation or clearing app data may require pairing again.
-3. In a private copy of `bridge/database.rules.json`, substitute those two UIDs. Use only on the dedicated database. Check using the Firebase emulator before deployment. A phone may write a morning receipt. A reader may only read a dated receipt. No exercise names, effort scores, other habits or learning data are uploaded.
-4. In the eventual AlgoRecall adapter import `watchMorning` from `bridge/morning_gate.mjs`. Pass a signed-in reader database instance, Firebase modular `ref`, `onValue` and an `onState` callback. Start locked, permit only the selected DSA and SQL practice entry points while `unlocked` is true for today's date, and call the returned cleanup on disposal. Keep unrelated packs and existing lock rules intact. Provide no completion action on the laptop.
-5. Test denied reads, offline state, an afternoon session, a valid morning, a page reload and midnight rollover before enabling enforcement. Route retries today's unsynced morning receipt on reopening. The local log is authoritative and the observer is not yet installed in AlgoRecall.
-
-The receipt path is `route_v1/morning/YYYY-MM-DD`. Firebase rules restrict identities and payload shape. An authorised phone is trusted, so this is a personal accountability tool, not proof of exercise.

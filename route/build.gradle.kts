@@ -48,4 +48,11 @@ dependencies {
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-database")
     testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0") {
+        because("Espresso before 3.6 calls InputManager.getInstance, which no longer exists on Android 16 emulators")
+    }
+    androidTestImplementation("androidx.test:core:1.7.0")
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
